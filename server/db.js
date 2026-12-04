@@ -162,10 +162,52 @@ async function makeSqlite() {
   };
 }
 
+// 같은 학생 공간에 이름이 같은 주제가 여러 개면 하나로 합친다.
+// 남길 주제: 스크립트가 가장 많은 것(같으면 먼저 만든 것).
+// 지울 주제에 스크립트/메모가 있으면 남길 주제로 옮겨서 작업이 사라지지 않게 한다.
+export async function dedupeTopics(db) {
+  const groups = await db.all('SELECT link_id, title FROM topics GROUP BY link_id, title HAVING COUNT(*) > 1');
+  let removed = 0;
+  for (const g of groups) {
+    await db.tx(async (q) => {
+      const topics = await q.all(
+        `SELECT t.id, CAST((SELECT COUNT(*) FROM questions x WHERE x.topic_id = t.id AND trim(x.script) <> '') AS INTEGER) AS sc
+         FROM topics t WHERE t.link_id = ? AND t.title = ? ORDER BY t.id`,
+        g.link_id, g.title,
+      );
+      const keeper = topics.reduce((best, t) => (t.sc > best.sc ? t : best), topics[0]);
+      for (const other of topics.filter((t) => t.id !== keeper.id)) {
+        const qs = await q.all('SELECT * FROM questions WHERE topic_id = ?', other.id);
+        for (const qq of qs) {
+          if (!qq.script.trim() && !qq.memo.trim()) continue;
+          const same = await q.get('SELECT * FROM questions WHERE topic_id = ? AND text = ?', keeper.id, qq.text);
+          if (same && !same.script.trim() && !same.memo.trim()) {
+            await q.run(
+              'UPDATE questions SET script = ?, memo = ?, visible = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+              qq.script, qq.memo, Math.max(Number(same.visible), Number(qq.visible)), same.id,
+            );
+          } else {
+            await q.run('UPDATE questions SET topic_id = ? WHERE id = ?', keeper.id, qq.id);
+          }
+        }
+        await q.run('DELETE FROM topics WHERE id = ?', other.id);
+        removed++;
+      }
+    });
+  }
+  if (removed) console.log(`중복 주제 ${removed}개를 정리했습니다.`);
+  return removed;
+}
+
 let ready = null;
 export function getDb() {
   if (!ready) {
-    ready = (DATABASE_URL ? makePg() : makeSqlite()).catch((e) => {
+    ready = (DATABASE_URL ? makePg() : makeSqlite())
+      .then(async (db) => {
+        await dedupeTopics(db).catch((e) => console.error('중복 주제 정리 실패:', e));
+        return db;
+      })
+      .catch((e) => {
       ready = null; // 다음 요청에서 다시 시도
       throw e;
     });
