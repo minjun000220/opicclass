@@ -3,7 +3,7 @@ import { Link, NavLink, Route, Routes, useParams, useSearchParams } from 'react-
 import { api } from '../lib/api.js';
 import { useAuth } from '../App.jsx';
 import { QTYPES } from '@shared/qtypes.js';
-import { LevelBadge, TypeBadge } from '../components/Badges.jsx';
+import { TypeBadge } from '../components/Badges.jsx';
 import QuestionDetail from '../components/QuestionDetail.jsx';
 import TopicModal from '../components/TopicModal.jsx';
 import SurveyTab from '../components/SurveyTab.jsx';
@@ -82,7 +82,7 @@ function ScriptsTab({ space, isTeacher, reload }) {
         </div>
         {space.topics.length === 0 && (
           <p className="muted small pad">
-            {isTeacher ? '아직 주제가 없어요. “+ 주제”나 설문 전략 탭에서 한 번에 만들 수 있어요.' : '선생님이 아직 주제를 만들지 않았어요.'}
+            {isTeacher ? '아직 주제가 없어요. “+ 주제”나 설문 전략 탭에서 한 번에 만들 수 있어요.' : '선생님이 아직 공개한 문제가 없어요.'}
           </p>
         )}
         {groups.map(([cat, list]) => (
@@ -92,7 +92,11 @@ function ScriptsTab({ space, isTeacher, reload }) {
               <button key={t.id} className={`topic ${t.id === topicId ? 'on' : ''}`} onClick={() => select(t.id)}>
                 <span className="folder">▤</span>
                 <span className="grow ellipsis">{t.title}</span>
-                <span className="topic-count" title="스크립트 / 문제">{t.script_count}/{t.question_count}</span>
+                {isTeacher ? (
+                  <span className="topic-count" title="학생에게 공개 / 전체 문제">{t.visible_count}/{t.question_count}</span>
+                ) : (
+                  <span className="topic-count" title="스크립트 / 문제">{t.script_count}/{t.question_count}</span>
+                )}
               </button>
             ))}
           </div>
@@ -130,24 +134,24 @@ function ScriptsTab({ space, isTeacher, reload }) {
 
 function TopicView({ topic, isTeacher, questionId, onSelect, onChanged, onDeleted }) {
   const [data, setData] = useState(null);
-  const [lv, setLv] = useState(0);
   const [type, setType] = useState('');
-  const [groupBy, setGroupBy] = useState(() => localStorage.getItem('oig.groupBy') || 'type');
+  const [show, setShow] = useState('all'); // 강사용: all | visible | hidden
   const [adding, setAdding] = useState(false);
 
   const load = useCallback(() => api.get(`/api/topics/${topic.id}/questions`).then(setData), [topic.id]);
   useEffect(() => { load(); }, [load]);
-  useEffect(() => localStorage.setItem('oig.groupBy', groupBy), [groupBy]);
 
   if (!data) return <div className="loading grow">불러오는 중…</div>;
 
-  const qs = data.questions.filter((q) => (!lv || q.level === lv) && (!type || q.qtype === type));
+  const qs = data.questions.filter(
+    (q) => (!type || q.qtype === type) && (show === 'all' || (show === 'visible' ? q.visible : !q.visible)),
+  );
   const usedTypes = QTYPES.filter((t) => data.questions.some((q) => q.qtype === t.id));
-  const sections =
-    groupBy === 'type'
-      ? QTYPES.map((t) => [t.ko, qs.filter((q) => q.qtype === t.id), t.hint]).filter(([, l]) => l.length)
-      : [1, 2, 3, 4, 5, 6].map((n) => [`Level ${n}`, qs.filter((q) => q.level === n)]).filter(([, l]) => l.length);
+  const sections = QTYPES.map((t) => [t.ko, qs.filter((q) => q.qtype === t.id), t.hint]).filter(([, l]) => l.length);
   const current = data.questions.find((q) => q.id === questionId);
+  const visibleCount = data.questions.filter((q) => q.visible).length;
+
+  const patchLocal = (q) => setData((d) => ({ ...d, questions: d.questions.map((x) => (x.id === q.id ? q : x)) }));
 
   const rename = async () => {
     const title = prompt('주제 이름', topic.title);
@@ -167,6 +171,18 @@ function TopicView({ topic, isTeacher, questionId, onSelect, onChanged, onDelete
     onChanged();
     onSelect(d.question.id);
   };
+  const toggleVisible = async (e, q) => {
+    e.stopPropagation();
+    const d = await api.patch(`/api/questions/${q.id}`, { visible: !q.visible });
+    patchLocal(d.question);
+    onChanged();
+  };
+  // 지금 보이는(필터된) 문제들만 한꺼번에 공개/숨김
+  const setAll = async (visible) => {
+    await api.post(`/api/topics/${topic.id}/visibility`, { visible, ids: qs.map((q) => q.id) });
+    await load();
+    onChanged();
+  };
 
   return (
     <div className={`topic-view ${current ? 'has-detail' : ''}`}>
@@ -181,46 +197,59 @@ function TopicView({ topic, isTeacher, questionId, onSelect, onChanged, onDelete
           )}
         </div>
 
-        <div className="filters">
-          <div className="chips">
-            <button className={!lv ? 'on' : ''} onClick={() => setLv(0)}>전체</button>
-            {[1, 2, 3, 4, 5, 6].map((n) => (
-              <button key={n} className={lv === n ? 'on' : ''} onClick={() => setLv(lv === n ? 0 : n)}>Lv.{n}</button>
-            ))}
+        {isTeacher && (
+          <div className="visibility-bar">
+            <span>학생에게 공개 <b>{visibleCount}</b> / {data.questions.length}문제</span>
+            <span className="grow" />
+            <button className="btn soft xs" onClick={() => setAll(true)} disabled={!qs.length}>{type || show !== 'all' ? '이 목록 ' : '모두 '}공개</button>
+            <button className="btn ghost xs" onClick={() => setAll(false)} disabled={!qs.length}>{type || show !== 'all' ? '이 목록 ' : '모두 '}숨김</button>
           </div>
+        )}
+
+        <div className="filters">
           <div className="chips">
             <button className={!type ? 'on' : ''} onClick={() => setType('')}>모든 유형</button>
             {usedTypes.map((t) => (
-              <button key={t.id} className={`${type === t.id ? 'on' : ''}`} onClick={() => setType(type === t.id ? '' : t.id)}>{t.ko}</button>
+              <button key={t.id} className={type === t.id ? 'on' : ''} onClick={() => setType(type === t.id ? '' : t.id)}>{t.ko}</button>
             ))}
           </div>
-          <div className="seg mini">
-            <button className={groupBy === 'type' ? 'on' : ''} onClick={() => setGroupBy('type')}>유형별</button>
-            <button className={groupBy === 'level' ? 'on' : ''} onClick={() => setGroupBy('level')}>레벨별</button>
-          </div>
+          {isTeacher && (
+            <div className="seg mini">
+              {[['all', '전체'], ['visible', '공개'], ['hidden', '숨김']].map(([k, l]) => (
+                <button key={k} className={show === k ? 'on' : ''} onClick={() => setShow(k)}>{l}</button>
+              ))}
+            </div>
+          )}
         </div>
 
-        {sections.length === 0 && <p className="muted pad">조건에 맞는 문제가 없어요.</p>}
+        {sections.length === 0 && (
+          <p className="muted pad">{data.questions.length ? '조건에 맞는 문제가 없어요.' : '아직 문제가 없어요.'}</p>
+        )}
         {sections.map(([title, list, hint]) => (
           <div className="qsection" key={title}>
             <div className="qsection-title">{title}{hint && <span> · {hint}</span>}<em>{list.length}</em></div>
             {list.map((q) => (
-              <button key={q.id} className={`qitem ${q.id === questionId ? 'on' : ''}`} onClick={() => onSelect(q.id)}>
+              <div key={q.id} role="button" tabIndex={0} className={`qitem ${q.id === questionId ? 'on' : ''} ${isTeacher && !q.visible ? 'hidden-q' : ''}`} onClick={() => onSelect(q.id)} onKeyDown={(e) => e.key === 'Enter' && onSelect(q.id)}>
                 <div className="qitem-badges">
-                  <LevelBadge level={q.level} />
                   <TypeBadge type={q.qtype} />
                   {q.script.trim() ? <span className="dot done" title="스크립트 있음">스크립트 ✓</span> : <span className="dot">미작성</span>}
+                  {isTeacher && (
+                    <button className={`vis-toggle ${q.visible ? 'on' : ''}`} title={q.visible ? '학생에게 보임 (누르면 숨김)' : '학생에게 숨김 (누르면 공개)'} onClick={(e) => toggleVisible(e, q)}>
+                      {q.visible ? '공개' : '숨김'}
+                    </button>
+                  )}
                 </div>
                 <p>{q.text}</p>
-              </button>
+                {q.ko && <p className="qitem-ko">{q.ko}</p>}
+              </div>
             ))}
           </div>
         ))}
 
         {isTeacher && (adding ? (
-          <NewQuestion onCancel={() => setAdding(false)} onSave={addQuestion} defaults={{ level: lv || 3, qtype: type || 'describe' }} />
+          <NewQuestion onCancel={() => setAdding(false)} onSave={addQuestion} defaults={{ qtype: type || 'describe' }} />
         ) : (
-          <button className="btn dashed block" onClick={() => setAdding(true)}>+ 문제 추가</button>
+          <button className="btn dashed block" onClick={() => setAdding(true)}>+ 문제 직접 추가</button>
         ))}
       </section>
 
@@ -230,7 +259,7 @@ function TopicView({ topic, isTeacher, questionId, onSelect, onChanged, onDelete
           question={current}
           isTeacher={isTeacher}
           onClose={() => onSelect(null)}
-          onSaved={(q) => { setData((d) => ({ ...d, questions: d.questions.map((x) => (x.id === q.id ? q : x)) })); onChanged(); }}
+          onSaved={(q) => { patchLocal(q); onChanged(); }}
           onDeleted={() => { onSelect(null); load(); onChanged(); }}
         />
       )}
@@ -239,18 +268,15 @@ function TopicView({ topic, isTeacher, questionId, onSelect, onChanged, onDelete
 }
 
 function NewQuestion({ defaults, onSave, onCancel }) {
-  const [q, setQ] = useState({ ...defaults, text: '' });
+  const [q, setQ] = useState({ ...defaults, text: '', ko: '' });
   return (
     <form className="card new-q" onSubmit={(e) => { e.preventDefault(); onSave(q); }}>
-      <div className="row">
-        <select value={q.level} onChange={(e) => setQ({ ...q, level: Number(e.target.value) })}>
-          {[1, 2, 3, 4, 5, 6].map((n) => <option key={n} value={n}>Lv.{n}</option>)}
-        </select>
-        <select value={q.qtype} onChange={(e) => setQ({ ...q, qtype: e.target.value })}>
-          {QTYPES.map((t) => <option key={t.id} value={t.id}>{t.ko}</option>)}
-        </select>
-      </div>
+      <select value={q.qtype} onChange={(e) => setQ({ ...q, qtype: e.target.value })}>
+        {QTYPES.map((t) => <option key={t.id} value={t.id}>{t.ko}{t.hint ? ` — ${t.hint}` : ''}</option>)}
+      </select>
       <textarea autoFocus rows={3} placeholder="영어 문제를 입력하세요" value={q.text} onChange={(e) => setQ({ ...q, text: e.target.value })} required />
+      <input placeholder="한국어 요약 (선택) 예: 좋아하는 공원 묘사" value={q.ko} onChange={(e) => setQ({ ...q, ko: e.target.value })} />
+      <p className="muted small">직접 추가한 문제는 바로 학생에게 공개돼요.</p>
       <div className="row end">
         <button type="button" className="btn ghost sm" onClick={onCancel}>취소</button>
         <button className="btn primary sm">추가</button>

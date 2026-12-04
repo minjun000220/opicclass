@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { api } from '../lib/api.js';
-import { PRESET_TOPICS, surveyTopic } from '@shared/bank.js';
+import { PRESET_TOPICS, surveyTopic, hasPastQuestions } from '@shared/bank.js';
 import { SURVEY_PARTS, MULTI_PART_IDS } from '@shared/survey.js';
 
 export default function TopicModal({ linkId, existing, onClose, onCreated }) {
@@ -10,25 +10,29 @@ export default function TopicModal({ linkId, existing, onClose, onCreated }) {
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState('');
   const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
 
   const toggle = (k) => setPicked(picked.includes(k) ? picked.filter((x) => x !== k) : [...picked, k]);
   const has = (t) => existing.includes(t);
 
   const submit = async () => {
+    if (busy) return;
     setError('');
+    setBusy(true);
     try {
       const body = mode === 'bank' ? { templateKeys: picked, withQuestions } : { title, category };
       onCreated(await api.post(`/api/spaces/${linkId}/topics`, body));
     } catch (e) {
       setError(e.message);
+      setBusy(false);
     }
   };
 
-  const Chip = ({ k, label }) => {
+  const Chip = ({ k, label, past = true }) => {
     const done = has(label);
     return (
-      <button type="button" disabled={done} className={`pick ${picked.includes(k) ? 'on' : ''}`} onClick={() => toggle(k)}>
-        {label}{done && ' ✓'}
+      <button type="button" disabled={done} className={`pick ${picked.includes(k) ? 'on' : ''}`} onClick={() => toggle(k)} title={past ? '기출 문제 있음' : '기출 없음 (기본 템플릿 문제)'}>
+        {label}{past && <span className="past-tag">기출</span>}{done && ' ✓'}
       </button>
     );
   };
@@ -48,20 +52,24 @@ export default function TopicModal({ linkId, existing, onClose, onCreated }) {
         {mode === 'bank' ? (
           <div className="modal-body">
             <div className="pick-group">
-              <h4>기본 · 롤플레이 · 사회적 이슈 · 돌발</h4>
-              <div className="picks">{PRESET_TOPICS.map((t) => <Chip key={t.key} k={t.key} label={t.title} />)}</div>
+              <h4>기본</h4>
+              <div className="picks">{PRESET_TOPICS.filter((t) => t.category !== '돌발').map((t) => <Chip key={t.key} k={t.key} label={t.title} />)}</div>
             </div>
             {SURVEY_PARTS.filter((p) => MULTI_PART_IDS.includes(p.id)).map((p) => (
               <div className="pick-group" key={p.id}>
                 <h4>{p.title.replace(/^\d\.\s*/, '')}</h4>
                 <div className="picks">
-                  {p.options.filter((o) => o.en).map((o) => <Chip key={o.id} k={o.id} label={surveyTopic(o.id).title} />)}
+                  {p.options.filter((o) => o.en).map((o) => <Chip key={o.id} k={o.id} label={surveyTopic(o.id).title} past={hasPastQuestions(o.id)} />)}
                 </div>
               </div>
             ))}
+            <div className="pick-group">
+              <h4>돌발</h4>
+              <div className="picks">{PRESET_TOPICS.filter((t) => t.category === '돌발').map((t) => <Chip key={t.key} k={t.key} label={t.title} />)}</div>
+            </div>
             <label className="check">
               <input type="checkbox" checked={withQuestions} onChange={(e) => setWithQuestions(e.target.checked)} />
-              레벨 1~6 기본 문제(묘사·루틴·경험·비교·이슈)도 함께 넣기
+              기출 문제도 함께 넣기 (처음엔 학생에게 숨김 → 강사가 골라서 공개)
             </label>
           </div>
         ) : (
@@ -74,8 +82,8 @@ export default function TopicModal({ linkId, existing, onClose, onCreated }) {
         {error && <p className="error">{error}</p>}
         <div className="modal-foot">
           <button className="btn ghost" onClick={onClose}>취소</button>
-          <button className="btn primary" disabled={mode === 'bank' ? !picked.length : !title.trim()} onClick={submit}>
-            {mode === 'bank' ? `${picked.length}개 주제 만들기` : '만들기'}
+          <button className="btn primary" disabled={busy || (mode === 'bank' ? !picked.length : !title.trim())} onClick={submit}>
+            {busy ? '만드는 중…' : mode === 'bank' ? `${picked.length}개 주제 만들기` : '만들기'}
           </button>
         </div>
       </div>

@@ -3,16 +3,18 @@ import { Link, useParams } from 'react-router-dom';
 import { api } from '../lib/api.js';
 import { QTYPES } from '@shared/qtypes.js';
 import { splitParagraphs } from '../lib/text.js';
-import { LevelBadge, TypeBadge } from '../components/Badges.jsx';
+import { TypeBadge } from '../components/Badges.jsx';
+import { useAuth } from '../App.jsx';
 import Logo from '../components/Logo.jsx';
 
 export default function PrintPage() {
   const { linkId } = useParams();
+  const { user } = useAuth();
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [opt, setOpt] = useState({
     topics: null,
-    levels: [1, 2, 3, 4, 5, 6],
+    onlyVisible: true,
     types: QTYPES.map((t) => t.id),
     onlyScripted: true,
     translation: false,
@@ -35,7 +37,7 @@ export default function PrintPage() {
       .map((t) => ({
         topic: t,
         questions: data.questions.filter(
-          (q) => q.topic_id === t.id && opt.levels.includes(q.level) && opt.types.includes(q.qtype) && (!opt.onlyScripted || q.script.trim()),
+          (q) => q.topic_id === t.id && opt.types.includes(q.qtype) && (!opt.onlyScripted || q.script.trim()) && (!opt.onlyVisible || q.visible),
         ),
       }))
       .filter((s) => s.questions.length);
@@ -85,17 +87,15 @@ export default function PrintPage() {
           ))}
         </div>
 
-        <h4>레벨</h4>
-        <div className="chips">
-          {[1, 2, 3, 4, 5, 6].map((n) => <button key={n} className={opt.levels.includes(n) ? 'on' : ''} onClick={() => toggle('levels', n)}>Lv.{n}</button>)}
-        </div>
-
         <h4>유형</h4>
         <div className="chips">
           {QTYPES.map((t) => <button key={t.id} className={opt.types.includes(t.id) ? 'on' : ''} onClick={() => toggle('types', t.id)}>{t.ko}</button>)}
         </div>
 
         <h4>구성</h4>
+        {data.teacher.id === user.id && (
+          <label className="check sm"><input type="checkbox" checked={opt.onlyVisible} onChange={(e) => setOpt({ ...opt, onlyVisible: e.target.checked })} /> 학생에게 공개한 문제만</label>
+        )}
         <label className="check sm"><input type="checkbox" checked={opt.onlyScripted} onChange={(e) => setOpt({ ...opt, onlyScripted: e.target.checked })} /> 스크립트 있는 문제만</label>
         <label className="check sm"><input type="checkbox" checked={opt.translation} onChange={(e) => setOpt({ ...opt, translation: e.target.checked })} /> 문장별 한국어 번역 포함</label>
         <label className="check sm"><input type="checkbox" checked={opt.memo} onChange={(e) => setOpt({ ...opt, memo: e.target.checked })} /> 메모 · 핵심 표현 포함</label>
@@ -127,10 +127,10 @@ export default function PrintPage() {
               <article className="p-q" key={q.id}>
                 <div className="p-q-head">
                   <b>Q{qi + 1}</b>
-                  <LevelBadge level={q.level} />
                   <TypeBadge type={q.qtype} />
                 </div>
                 <p className="p-q-text">{q.text}</p>
+                {q.ko && <p className="p-q-ko">{q.ko}</p>}
                 {q.script.trim() ? (
                   <div className="p-script">
                     {splitParagraphs(q.script).map((p, pi) =>

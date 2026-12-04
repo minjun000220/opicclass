@@ -48,6 +48,8 @@ CREATE TABLE IF NOT EXISTS questions (
   level INTEGER NOT NULL CHECK (level BETWEEN 1 AND 6),
   qtype TEXT NOT NULL DEFAULT 'etc',
   text TEXT NOT NULL,
+  ko TEXT NOT NULL DEFAULT '',
+  visible INTEGER NOT NULL DEFAULT 1,
   script TEXT NOT NULL DEFAULT '',
   memo TEXT NOT NULL DEFAULT '',
   sort INTEGER NOT NULL DEFAULT 0,
@@ -71,6 +73,13 @@ CREATE TABLE IF NOT EXISTS translations (
 CREATE INDEX IF NOT EXISTS idx_topics_link ON topics(link_id);
 CREATE INDEX IF NOT EXISTS idx_questions_topic ON questions(topic_id);
 `;
+
+// 기존 DB 에 나중에 추가된 컬럼
+// visible: 학생에게 공개 여부 (기존 문제는 공개 상태로 유지)
+const MIGRATIONS = [
+  "ALTER TABLE questions ADD COLUMN ko TEXT NOT NULL DEFAULT ''",
+  'ALTER TABLE questions ADD COLUMN visible INTEGER NOT NULL DEFAULT 1',
+];
 
 // SQLite 는 SERIAL/TIMESTAMPTZ 대신 아래로 바꿔서 같은 스키마를 쓴다.
 const SQLITE_SCHEMA = PG_SCHEMA
@@ -99,6 +108,7 @@ async function makePg() {
     },
   });
   await pool.query(PG_SCHEMA);
+  for (const sql of MIGRATIONS) await pool.query(sql.replace('ADD COLUMN', 'ADD COLUMN IF NOT EXISTS'));
   return {
     ...wrap(pool),
     kind: 'postgres',
@@ -125,6 +135,11 @@ async function makeSqlite() {
   const raw = new DatabaseSync(path.join(DATA_DIR, 'opicclass.db'));
   raw.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
   raw.exec(SQLITE_SCHEMA);
+  const cols = new Set(raw.prepare('PRAGMA table_info(questions)').all().map((c) => c.name));
+  for (const sql of MIGRATIONS) {
+    const col = sql.match(/ADD COLUMN (\w+)/)[1];
+    if (!cols.has(col)) raw.exec(sql);
+  }
   const q = {
     all: async (sql, ...p) => raw.prepare(sql).all(...p),
     get: async (sql, ...p) => raw.prepare(sql).get(...p),

@@ -12,6 +12,7 @@ export default function SurveyTab({ linkId, isTeacher, onTopicsCreated }) {
   const [updatedAt, setUpdatedAt] = useState(null);
   const [dirty, setDirty] = useState(false);
   const [msg, setMsg] = useState('');
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     api.get(`/api/spaces/${linkId}/survey`).then((d) => {
@@ -22,7 +23,7 @@ export default function SurveyTab({ linkId, isTeacher, onTopicsCreated }) {
 
   if (!survey) return <div className="loading">불러오는 중…</div>;
 
-  const update = (patch) => { setSurvey({ ...survey, ...patch }); setDirty(true); setMsg(''); };
+  const update = (patch) => { if (!isTeacher) return; setSurvey({ ...survey, ...patch }); setDirty(true); setMsg(''); };
   const answers = survey.answers;
   const setAnswer = (part, value) => update({ answers: { ...answers, [part]: value } });
   const toggleMulti = (part, id) => {
@@ -47,21 +48,27 @@ export default function SurveyTab({ linkId, isTeacher, onTopicsCreated }) {
   };
 
   const makeTopics = async () => {
+    if (busy) return;
+    setBusy(true);
+    try { await doMakeTopics(); } finally { setBusy(false); }
+  };
+  const doMakeTopics = async () => {
     const keys = ['intro'];
     if (answers.residence) keys.push('home');
     MULTI_PART_IDS.forEach((p) => (answers[p] || []).forEach((id) => keys.push(id)));
-    keys.push('roleplay', 'social', 'unexpected');
+    
     if (dirty) await save();
     const d = await api.post(`/api/spaces/${linkId}/topics`, { templateKeys: keys, withQuestions: true });
     await onTopicsCreated();
-    setMsg(d.ids.length ? `${d.ids.length}개 주제 폴더를 만들었어요.` : '이미 모든 주제가 만들어져 있어요.');
+    setMsg(d.ids.length ? `${d.ids.length}개 주제 폴더를 만들었어요. 문제는 숨김 상태이니 학생에게 보여 줄 문제를 공개해 주세요.` : '이미 모든 주제가 만들어져 있어요.');
     if (d.ids.length) nav(`/space/${linkId}?t=${d.ids[0]}`);
   };
 
   return (
-    <div className="survey">
+    <div className={`survey ${isTeacher ? '' : 'readonly'}`}>
       <div className="survey-main">
-        <div className="card preset-card">
+        {!isTeacher && <div className="card notice">설문 항목은 선생님이 정해 줘요. 시험 볼 때 아래와 같이 선택하세요.</div>}
+        {isTeacher && <div className="card preset-card">
           <div>
             <h3>추천 조합</h3>
             <p className="muted small">답변 소재를 서로 돌려 쓸 수 있는 항목들로 미리 골라 둔 조합이에요.</p>
@@ -74,7 +81,7 @@ export default function SurveyTab({ linkId, isTeacher, onTopicsCreated }) {
               </button>
             ))}
           </div>
-        </div>
+        </div>}
 
         {SURVEY_PARTS.map((part) => {
           const sel = answers[part.id];
@@ -138,22 +145,22 @@ export default function SurveyTab({ linkId, isTeacher, onTopicsCreated }) {
             <li className={survey.selfLevel ? 'ok' : ''}>난이도 {survey.selfLevel ? `Lv.${survey.selfLevel}` : '미선택'}</li>
           </ul>
           <label>목표 등급
-            <select value={survey.targetGrade} onChange={(e) => update({ targetGrade: e.target.value })}>
+            <select disabled={!isTeacher} value={survey.targetGrade} onChange={(e) => update({ targetGrade: e.target.value })}>
               <option value="">선택</option>
               {GRADES.map((g) => <option key={g}>{g}</option>)}
             </select>
           </label>
           <label>전략 메모
-            <textarea rows={5} value={survey.notes} onChange={(e) => update({ notes: e.target.value })} placeholder="예: 공연·콘서트는 같은 소재로 묶기, 7~8번 질문 이후 난이도 유지" />
+            <textarea readOnly={!isTeacher} rows={5} value={survey.notes} onChange={(e) => update({ notes: e.target.value })} placeholder="예: 공연·콘서트는 같은 소재로 묶기, 7~8번 질문 이후 난이도 유지" />
           </label>
-          <button className="btn primary block" onClick={save} disabled={!dirty}>{dirty ? '저장하기' : '저장됨'}</button>
+          {isTeacher && <button className="btn primary block" onClick={save} disabled={!dirty}>{dirty ? '저장하기' : '저장됨'}</button>}
           {isTeacher && (
-            <button className="btn soft block" onClick={makeTopics} disabled={!multiCount}>
-              선택 항목으로 주제 폴더 만들기
+            <button className="btn soft block" onClick={makeTopics} disabled={busy || !multiCount}>
+              {busy ? '만드는 중…' : '선택 항목으로 주제 폴더 만들기'}
             </button>
           )}
           {msg && <p className="success small">{msg}</p>}
-          {!complete && <p className="muted small">설문을 모두 채우면 시험 당일 선택할 항목이 완성돼요.</p>}
+          {!complete && isTeacher && <p className="muted small">설문을 모두 채우면 시험 당일 선택할 항목이 완성돼요.</p>}
           {updatedAt && <p className="muted small">마지막 저장: {new Date(updatedAt.replace(' ', 'T') + (updatedAt.includes('Z') ? '' : 'Z')).toLocaleString('ko-KR')}</p>}
         </div>
       </aside>

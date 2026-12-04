@@ -122,11 +122,6 @@ const requireTeacherOf = (link, user) => {
 };
 
 const str = (v, max = 20000) => (typeof v === 'string' ? v.slice(0, max) : '');
-const level = (v) => {
-  const n = Number(v);
-  if (!Number.isInteger(n) || n < 1 || n > 6) throw new HttpError(400, '레벨은 1~6 사이여야 합니다.');
-  return n;
-};
 const qtype = (v) => (QTYPE_IDS.includes(v) ? v : 'etc');
 
 // ---------- auth ----------
@@ -169,22 +164,26 @@ routes.get('/auth/me', async (req, res) => {
 });
 
 // ---------- links (친구 요청) ----------
-const linkCounts = (alias) => `
-  ${COUNT(`SELECT COUNT(*) FROM topics tp WHERE tp.link_id = ${alias}.id`)} AS topic_count,
-  ${COUNT(`SELECT COUNT(*) FROM questions q JOIN topics tp ON q.topic_id = tp.id WHERE tp.link_id = ${alias}.id`)} AS question_count,
-  ${COUNT(`SELECT COUNT(*) FROM questions q JOIN topics tp ON q.topic_id = tp.id WHERE tp.link_id = ${alias}.id AND trim(q.script) <> ''`)} AS script_count`;
+// 학생에게는 공개된 문제만 센다.
+const linkCounts = (alias, onlyVisible) => {
+  const v = onlyVisible ? ' AND q.visible = 1' : '';
+  return `
+  ${COUNT(`SELECT COUNT(DISTINCT tp.id) FROM topics tp ${onlyVisible ? 'JOIN questions q ON q.topic_id = tp.id' : ''} WHERE tp.link_id = ${alias}.id${v}`)} AS topic_count,
+  ${COUNT(`SELECT COUNT(*) FROM questions q JOIN topics tp ON q.topic_id = tp.id WHERE tp.link_id = ${alias}.id${v}`)} AS question_count,
+  ${COUNT(`SELECT COUNT(*) FROM questions q JOIN topics tp ON q.topic_id = tp.id WHERE tp.link_id = ${alias}.id AND trim(q.script) <> ''${v}`)} AS script_count`;
+};
 
 routes.get('/links', auth, async (req, res) => {
   const u = req.user;
   const rows =
     u.role === 'teacher'
       ? await req.db.all(`
-          SELECT l.*, s.name AS other_name, s.username AS other_username, ${linkCounts('l')}
+          SELECT l.*, s.name AS other_name, s.username AS other_username, ${linkCounts('l', false)}
           FROM links l JOIN users s ON s.id = l.student_id
           WHERE l.teacher_id = ? AND l.status <> 'rejected'
           ORDER BY CASE WHEN l.status = 'pending' THEN 0 ELSE 1 END, s.name`, u.id)
       : await req.db.all(`
-          SELECT l.*, t.name AS other_name, t.username AS other_username, ${linkCounts('l')}
+          SELECT l.*, t.name AS other_name, t.username AS other_username, ${linkCounts('l', true)}
           FROM links l JOIN users t ON t.id = l.teacher_id
           WHERE l.student_id = ?
           ORDER BY l.created_at DESC`, u.id);
@@ -228,19 +227,25 @@ routes.delete('/links/:id', auth, async (req, res) => {
 });
 
 // ---------- 학생 공간 ----------
-async function spaceSummary(db, link) {
+// 학생은 공개된 문제가 하나라도 있는 주제만, 공개된 문제만 본다.
+const isTeacherOf = (link, user) => link.teacher_id === user.id;
+
+async function spaceSummary(db, link, user) {
   const teacher = await db.get('SELECT * FROM users WHERE id = ?', link.teacher_id);
   const student = await db.get('SELECT * FROM users WHERE id = ?', link.student_id);
-  const topics = await db.all(`
+  const v = isTeacherOf(link, user) ? '' : ' AND q.visible = 1';
+  let topics = await db.all(`
     SELECT t.*,
-      ${COUNT('SELECT COUNT(*) FROM questions q WHERE q.topic_id = t.id')} AS question_count,
-      ${COUNT("SELECT COUNT(*) FROM questions q WHERE q.topic_id = t.id AND trim(q.script) <> ''")} AS script_count
+      ${COUNT(`SELECT COUNT(*) FROM questions q WHERE q.topic_id = t.id${v}`)} AS question_count,
+      ${COUNT(`SELECT COUNT(*) FROM questions q WHERE q.topic_id = t.id AND q.visible = 1`)} AS visible_count,
+      ${COUNT(`SELECT COUNT(*) FROM questions q WHERE q.topic_id = t.id AND trim(q.script) <> ''${v}`)} AS script_count
     FROM topics t WHERE t.link_id = ? ORDER BY t.sort, t.id`, link.id);
+  if (!isTeacherOf(link, user)) topics = topics.filter((t) => t.question_count > 0);
   return { link: { id: link.id, created_at: link.created_at }, teacher: publicUser(teacher), student: publicUser(student), topics };
 }
 
 routes.get('/spaces/:linkId', auth, async (req, res) => {
-  res.json(await spaceSummary(req.db, await getSpace(req.db, req.params.linkId, req.user)));
+  res.json(await spaceSummary(req.db, await getSpace(req.db, req.params.linkId, req.user), req.user));
 });
 
 async function insertTopic(q, linkId, { title, category, questions }) {
@@ -249,9 +254,10 @@ async function insertTopic(q, linkId, { title, category, questions }) {
   const list = questions || [];
   if (list.length) {
     // 한 번에 여러 행 삽입
-    const values = list.map(() => '(?, ?, ?, ?, ?)').join(', ');
-    const params = list.flatMap(([lv, type, text], i) => [id, lv, type, text, i]);
-    await q.run(`INSERT INTO questions (topic_id, level, qtype, text, sort) VALUES ${values}`, ...params);
+    // 문제 은행에서 가져온 문제는 처음엔 학생에게 숨김. 강사가 골라서 공개한다.
+    const values = list.map(() => '(?, 3, ?, ?, ?, 0, ?)').join(', ');
+    const params = list.flatMap((qq, i) => [id, qq.qtype, qq.text, qq.ko || '', i]);
+    await q.run(`INSERT INTO questions (topic_id, level, qtype, text, ko, visible, sort) VALUES ${values}`, ...params);
   }
   return Number(id);
 }
@@ -261,6 +267,8 @@ routes.post('/spaces/:linkId/topics', auth, async (req, res) => {
   requireTeacherOf(link, req.user);
   const keys = Array.isArray(req.body.templateKeys) ? req.body.templateKeys : [];
   const ids = await req.db.tx(async (q) => {
+    // 같은 학생 공간에 대한 동시 요청(더블클릭 등)을 한 줄로 세워 중복 생성을 막는다.
+    if (req.db.kind === 'postgres') await q.get('SELECT id FROM links WHERE id = ? FOR UPDATE', link.id);
     if (keys.length) {
       const existing = new Set((await q.all('SELECT title FROM topics WHERE link_id = ?', link.id)).map((t) => t.title));
       const out = [];
@@ -272,9 +280,12 @@ routes.post('/spaces/:linkId/topics', auth, async (req, res) => {
     }
     const title = str(req.body.title, 60).trim();
     if (!title) throw new HttpError(400, '주제 이름을 입력하세요.');
+    if (await q.get('SELECT id FROM topics WHERE link_id = ? AND title = ?', link.id, title)) {
+      throw new HttpError(409, '같은 이름의 주제가 이미 있어요.');
+    }
     return [await insertTopic(q, link.id, { title, category: str(req.body.category, 30) })];
   });
-  res.json({ ids, ...(await spaceSummary(req.db, link)) });
+  res.json({ ids, ...(await spaceSummary(req.db, link, req.user)) });
 });
 
 routes.patch('/topics/:id', auth, async (req, res) => {
@@ -305,8 +316,9 @@ routes.post('/spaces/:linkId/topics/reorder', auth, async (req, res) => {
 
 // ---------- 문제 / 스크립트 ----------
 routes.get('/topics/:id/questions', auth, async (req, res) => {
-  const { topic } = await getTopic(req.db, req.params.id, req.user);
-  const questions = await req.db.all('SELECT * FROM questions WHERE topic_id = ? ORDER BY level, sort, id', topic.id);
+  const { topic, link } = await getTopic(req.db, req.params.id, req.user);
+  const v = isTeacherOf(link, req.user) ? '' : ' AND visible = 1';
+  const questions = await req.db.all(`SELECT * FROM questions WHERE topic_id = ?${v} ORDER BY sort, id`, topic.id);
   res.json({ topic, questions });
 });
 
@@ -317,8 +329,8 @@ routes.post('/topics/:id/questions', auth, async (req, res) => {
   if (!text) throw new HttpError(400, '문제를 입력하세요.');
   const { s } = await req.db.get('SELECT COALESCE(MAX(sort), 0) + 1 AS s FROM questions WHERE topic_id = ?', topic.id);
   const question = await req.db.get(
-    'INSERT INTO questions (topic_id, level, qtype, text, script, sort) VALUES (?, ?, ?, ?, ?, ?) RETURNING *',
-    topic.id, level(req.body.level), qtype(req.body.qtype), text, str(req.body.script), s,
+    'INSERT INTO questions (topic_id, level, qtype, text, ko, script, visible, sort) VALUES (?, 3, ?, ?, ?, ?, ?, ?) RETURNING *',
+    topic.id, qtype(req.body.qtype), text, str(req.body.ko, 500).trim(), str(req.body.script), req.body.visible === false ? 0 : 1, s,
   );
   res.json({ question });
 });
@@ -328,15 +340,30 @@ routes.patch('/questions/:id', auth, async (req, res) => {
   requireTeacherOf(link, req.user);
   const b = req.body;
   const question = await req.db.get(
-    'UPDATE questions SET level = ?, qtype = ?, text = ?, script = ?, memo = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? RETURNING *',
-    b.level !== undefined ? level(b.level) : q.level,
+    'UPDATE questions SET qtype = ?, ko = ?, visible = ?, text = ?, script = ?, memo = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? RETURNING *',
     b.qtype !== undefined ? qtype(b.qtype) : q.qtype,
+    b.ko !== undefined ? str(b.ko, 500).trim() : q.ko,
+    b.visible !== undefined ? (b.visible ? 1 : 0) : q.visible,
     b.text !== undefined ? str(b.text, 2000).trim() || q.text : q.text,
     b.script !== undefined ? str(b.script) : q.script,
     b.memo !== undefined ? str(b.memo, 5000) : q.memo,
     q.id,
   );
   res.json({ question });
+});
+
+// 주제 안 문제 공개/숨김 일괄 변경. ids 가 없으면 주제 전체.
+routes.post('/topics/:id/visibility', auth, async (req, res) => {
+  const { topic, link } = await getTopic(req.db, req.params.id, req.user);
+  requireTeacherOf(link, req.user);
+  const visible = req.body.visible ? 1 : 0;
+  const ids = Array.isArray(req.body.ids) ? req.body.ids.map(Number).filter(Number.isInteger) : null;
+  if (ids && ids.length) {
+    await req.db.run(`UPDATE questions SET visible = ? WHERE topic_id = ? AND id IN (${ids.map(() => '?').join(',')})`, visible, topic.id, ...ids);
+  } else if (!ids) {
+    await req.db.run('UPDATE questions SET visible = ? WHERE topic_id = ?', visible, topic.id);
+  }
+  res.json({ ok: true });
 });
 
 routes.delete('/questions/:id', auth, async (req, res) => {
@@ -349,10 +376,10 @@ routes.delete('/questions/:id', auth, async (req, res) => {
 // PDF 정리용: 공간 전체 스크립트
 routes.get('/spaces/:linkId/export', auth, async (req, res) => {
   const link = await getSpace(req.db, req.params.linkId, req.user);
-  const summary = await spaceSummary(req.db, link);
+  const summary = await spaceSummary(req.db, link, req.user);
   const questions = await req.db.all(`
     SELECT q.* FROM questions q JOIN topics t ON t.id = q.topic_id
-    WHERE t.link_id = ? ORDER BY t.sort, t.id, q.level, q.sort, q.id`, link.id);
+    WHERE t.link_id = ?${isTeacherOf(link, req.user) ? '' : ' AND q.visible = 1'} ORDER BY t.sort, t.id, q.sort, q.id`, link.id);
   res.json({ ...summary, questions });
 });
 
@@ -365,6 +392,7 @@ routes.get('/spaces/:linkId/survey', auth, async (req, res) => {
 
 routes.put('/spaces/:linkId/survey', auth, async (req, res) => {
   const link = await getSpace(req.db, req.params.linkId, req.user);
+  requireTeacherOf(link, req.user);
   const data = JSON.stringify(req.body.survey || {});
   if (data.length > 50000) throw new HttpError(400, '설문 데이터가 너무 큽니다.');
   await req.db.run(`INSERT INTO surveys (link_id, data, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)

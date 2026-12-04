@@ -3,7 +3,7 @@ import { api } from '../lib/api.js';
 import { QTYPES } from '@shared/qtypes.js';
 import { useSpeaker } from '../lib/speech.js';
 import { wordCount } from '../lib/text.js';
-import { LevelBadge, TypeBadge } from './Badges.jsx';
+import { TypeBadge } from './Badges.jsx';
 import SpeechBar from './SpeechBar.jsx';
 import ScriptReader from './ScriptReader.jsx';
 
@@ -13,7 +13,7 @@ export default function QuestionDetail({ question, isTeacher, onClose, onSaved, 
   const [hideText, setHideText] = useState(() => localStorage.getItem('oig.hideQ') === '1');
   const [mode, setMode] = useState(isTeacher && !q.script.trim() ? 'edit' : 'read');
   const [editMeta, setEditMeta] = useState(false);
-  const [meta, setMeta] = useState({ level: q.level, qtype: q.qtype, text: q.text });
+  const [meta, setMeta] = useState({ qtype: q.qtype, text: q.text, ko: q.ko || '' });
   const [draft, setDraft] = useState({ script: q.script, memo: q.memo });
   const [saveState, setSaveState] = useState('saved');
   const timer = useRef(null);
@@ -62,10 +62,14 @@ export default function QuestionDetail({ question, isTeacher, onClose, onSaved, 
     <section className="detail">
       <div className="detail-head">
         <div className="qitem-badges">
-          <LevelBadge level={q.level} />
           <TypeBadge type={q.qtype} />
         </div>
         <span className="grow" />
+        {isTeacher && (
+          <button className={`vis-toggle lg ${q.visible ? 'on' : ''}`} onClick={() => save({ visible: !q.visible })} title="학생에게 보여 줄지 정해요">
+            {q.visible ? '학생에게 공개 중' : '학생에게 숨김'}
+          </button>
+        )}
         {isTeacher && !editMeta && <button className="btn ghost xs" onClick={() => setEditMeta(true)}>문제 수정</button>}
         {isTeacher && <button className="btn ghost xs danger" onClick={remove}>삭제</button>}
         <button className="icon-btn" title="닫기" onClick={onClose}>✕</button>
@@ -73,17 +77,13 @@ export default function QuestionDetail({ question, isTeacher, onClose, onSaved, 
 
       {editMeta ? (
         <div className="card meta-edit">
-          <div className="row">
-            <select value={meta.level} onChange={(e) => setMeta({ ...meta, level: Number(e.target.value) })}>
-              {[1, 2, 3, 4, 5, 6].map((n) => <option key={n} value={n}>Lv.{n}</option>)}
-            </select>
-            <select value={meta.qtype} onChange={(e) => setMeta({ ...meta, qtype: e.target.value })}>
-              {QTYPES.map((t) => <option key={t.id} value={t.id}>{t.ko} — {t.hint || '기타'}</option>)}
-            </select>
-          </div>
-          <textarea rows={3} value={meta.text} onChange={(e) => setMeta({ ...meta, text: e.target.value })} />
+          <select value={meta.qtype} onChange={(e) => setMeta({ ...meta, qtype: e.target.value })}>
+            {QTYPES.map((t) => <option key={t.id} value={t.id}>{t.ko} — {t.hint || '기타'}</option>)}
+          </select>
+          <textarea rows={4} value={meta.text} onChange={(e) => setMeta({ ...meta, text: e.target.value })} />
+          <input placeholder="한국어 요약" value={meta.ko} onChange={(e) => setMeta({ ...meta, ko: e.target.value })} />
           <div className="row end">
-            <button className="btn ghost sm" onClick={() => { setMeta({ level: q.level, qtype: q.qtype, text: q.text }); setEditMeta(false); }}>취소</button>
+            <button className="btn ghost sm" onClick={() => { setMeta({ qtype: q.qtype, text: q.text, ko: q.ko || '' }); setEditMeta(false); }}>취소</button>
             <button className="btn primary sm" onClick={saveMeta}>저장</button>
           </div>
         </div>
@@ -94,6 +94,7 @@ export default function QuestionDetail({ question, isTeacher, onClose, onSaved, 
             <label className="check sm"><input type="checkbox" checked={hideText} onChange={(e) => setHideText(e.target.checked)} /> 듣기 연습 (글자 가리기)</label>
           </div>
           <p className={`qb-text ${hideText ? 'blur' : ''}`} onClick={() => hideText && setHideText(false)}>{q.text}</p>
+          {q.ko && <p className={`qb-ko ${hideText ? 'blur' : ''}`}>{q.ko}</p>}
           <div className="qb-actions">
             {qSpeaker.playing ? (
               <button className="btn primary sm" onClick={qSpeaker.stop}>■ 정지</button>
