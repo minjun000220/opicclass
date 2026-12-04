@@ -394,7 +394,7 @@ app.use('/api', routes);
 app.use('/api', (_req, _res, next) => next(new HttpError(404, 'Not found')));
 
 // ---------- 프론트엔드 (자체 서버로 실행할 때만; Vercel 은 정적 파일을 따로 서빙) ----------
-const dist = path.resolve(__dirname, '../client/dist');
+const dist = path.resolve(__dirname, '../dist');
 if (!process.env.VERCEL && fs.existsSync(dist)) {
   app.use(express.static(dist));
   app.get('*', (_req, res) => res.sendFile(path.join(dist, 'index.html')));

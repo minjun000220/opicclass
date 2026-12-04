@@ -40,7 +40,7 @@ Node.js 22.13 이상이 필요합니다. `DATABASE_URL` 이 없으면 내장 SQL
 
 ```bash
 npm install
-npm run build      # 프론트엔드 빌드 (client/dist)
+npm run build      # 프론트엔드 빌드 (dist/)
 npm start          # http://localhost:3000
 ```
 
