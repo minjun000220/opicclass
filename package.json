@@ -10,7 +10,7 @@
   "scripts": {
     "dev": "node --watch --no-warnings=ExperimentalWarning server/index.js",
     "dev:client": "npm --prefix client run dev",
-    "build": "npm --prefix client install && npm --prefix client run build",
+    "build": "npm --prefix client install && npm --prefix client run build && node scripts/copy-dist.js",
     "start": "node --no-warnings=ExperimentalWarning server/index.js"
   },
   "dependencies": {
