@@ -32,6 +32,8 @@ Vercel은 서버리스라 파일에 데이터를 저장할 수 없습니다. 그
 3. **Deployments** 탭에서 최신 배포의 ⋯ → **Redeploy** 를 누릅니다. 환경 변수는 다시 배포해야 적용됩니다.
 4. 배포 주소 뒤에 `/api/health` 를 붙여 열어 봅니다. `{"ok":true,"db":"postgres"}` 가 보이면 성공입니다.
 
+**Root Directory 는 비워 두세요.** `client` 로 두면 화면만 배포되고 API(회원가입 등)가 배포되지 않습니다.
+
 테이블은 첫 요청 때 자동으로 만들어집니다. Supabase 등 다른 Postgres를 써도 되고, 그때는 접속 주소를 `DATABASE_URL` 에 넣으면 됩니다.
 
 ## 실행 방법 (로컬 / 자체 서버)
