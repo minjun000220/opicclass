@@ -178,11 +178,13 @@ function TopicView({ topic, isTeacher, questionId, onSelect, onChanged, onDelete
     onChanged();
   };
   // 지금 보이는(필터된) 문제들만 한꺼번에 공개/숨김
-  const setAll = async (visible) => {
-    await api.post(`/api/topics/${topic.id}/visibility`, { visible, ids: qs.map((q) => q.id) });
-    await load();
+  const setIds = async (ids, visible) => {
+    // 화면 먼저 바꾸고 서버에 저장
+    setData((d) => ({ ...d, questions: d.questions.map((x) => (ids.includes(x.id) ? { ...x, visible: visible ? 1 : 0 } : x)) }));
+    await api.post(`/api/topics/${topic.id}/visibility`, { visible, ids });
     onChanged();
   };
+  const setAll = (visible) => setIds(qs.map((q) => q.id), visible);
 
   return (
     <div className={`topic-view ${current ? 'has-detail' : ''}`}>
@@ -199,10 +201,11 @@ function TopicView({ topic, isTeacher, questionId, onSelect, onChanged, onDelete
 
         {isTeacher && (
           <div className="visibility-bar">
-            <span>학생에게 공개 <b>{visibleCount}</b> / {data.questions.length}문제</span>
+            <span className="vb-help">☑ <b>체크한 문제만</b> 학생에게 보여요</span>
+            <span className="vb-count">공개 <b>{visibleCount}</b> / {data.questions.length}</span>
             <span className="grow" />
-            <button className="btn soft xs" onClick={() => setAll(true)} disabled={!qs.length}>{type || show !== 'all' ? '이 목록 ' : '모두 '}공개</button>
-            <button className="btn ghost xs" onClick={() => setAll(false)} disabled={!qs.length}>{type || show !== 'all' ? '이 목록 ' : '모두 '}숨김</button>
+            <button className="btn soft xs" onClick={() => setAll(true)} disabled={!qs.length}>{type || show !== 'all' ? '이 목록 ' : '모두 '}체크</button>
+            <button className="btn ghost xs" onClick={() => setAll(false)} disabled={!qs.length}>{type || show !== 'all' ? '이 목록 ' : '모두 '}해제</button>
           </div>
         )}
 
@@ -215,7 +218,7 @@ function TopicView({ topic, isTeacher, questionId, onSelect, onChanged, onDelete
           </div>
           {isTeacher && (
             <div className="seg mini">
-              {[['all', '전체'], ['visible', '공개'], ['hidden', '숨김']].map(([k, l]) => (
+              {[['all', '전체'], ['visible', '체크한 문제'], ['hidden', '숨긴 문제']].map(([k, l]) => (
                 <button key={k} className={show === k ? 'on' : ''} onClick={() => setShow(k)}>{l}</button>
               ))}
             </div>
@@ -227,20 +230,35 @@ function TopicView({ topic, isTeacher, questionId, onSelect, onChanged, onDelete
         )}
         {sections.map(([title, list, hint]) => (
           <div className="qsection" key={title}>
-            <div className="qsection-title">{title}{hint && <span> · {hint}</span>}<em>{list.length}</em></div>
+            <div className="qsection-title">
+              {isTeacher && (
+                <input
+                  type="checkbox"
+                  className="sec-check"
+                  title="이 유형 모두 체크/해제"
+                  checked={list.every((q) => q.visible)}
+                  ref={(el) => el && (el.indeterminate = list.some((q) => q.visible) && !list.every((q) => q.visible))}
+                  onChange={(e) => setIds(list.map((q) => q.id), e.target.checked)}
+                />
+              )}
+              {title}{hint && <span> · {hint}</span>}<em>{isTeacher ? `${list.filter((q) => q.visible).length}/${list.length}` : list.length}</em>
+            </div>
             {list.map((q) => (
-              <div key={q.id} role="button" tabIndex={0} className={`qitem ${q.id === questionId ? 'on' : ''} ${isTeacher && !q.visible ? 'hidden-q' : ''}`} onClick={() => onSelect(q.id)} onKeyDown={(e) => e.key === 'Enter' && onSelect(q.id)}>
-                <div className="qitem-badges">
-                  <TypeBadge type={q.qtype} />
-                  {q.script.trim() ? <span className="dot done" title="스크립트 있음">스크립트 ✓</span> : <span className="dot">미작성</span>}
-                  {isTeacher && (
-                    <button className={`vis-toggle ${q.visible ? 'on' : ''}`} title={q.visible ? '학생에게 보임 (누르면 숨김)' : '학생에게 숨김 (누르면 공개)'} onClick={(e) => toggleVisible(e, q)}>
-                      {q.visible ? '공개' : '숨김'}
-                    </button>
-                  )}
+              <div key={q.id} role="button" tabIndex={0} className={`qitem ${isTeacher ? 'with-check' : ''} ${q.id === questionId ? 'on' : ''} ${isTeacher && !q.visible ? 'hidden-q' : ''}`} onClick={() => onSelect(q.id)} onKeyDown={(e) => e.key === 'Enter' && onSelect(q.id)}>
+                {isTeacher && (
+                  <label className="q-check" title={q.visible ? '학생에게 보이는 중 (체크 해제하면 숨김)' : '학생에게 숨김 (체크하면 보여 줌)'} onClick={(e) => e.stopPropagation()}>
+                    <input type="checkbox" checked={!!q.visible} onChange={(e) => toggleVisible(e, q)} />
+                  </label>
+                )}
+                <div className="qitem-body">
+                  <div className="qitem-badges">
+                    <TypeBadge type={q.qtype} />
+                    {q.script.trim() ? <span className="dot done" title="스크립트 있음">스크립트 ✓</span> : <span className="dot">미작성</span>}
+                    {isTeacher && <span className={`vis-label ${q.visible ? 'on' : ''}`}>{q.visible ? '학생에게 보임' : '숨김'}</span>}
+                  </div>
+                  <p>{q.text}</p>
+                  {q.ko && <p className="qitem-ko">{q.ko}</p>}
                 </div>
-                <p>{q.text}</p>
-                {q.ko && <p className="qitem-ko">{q.ko}</p>}
               </div>
             ))}
           </div>
