@@ -4,7 +4,9 @@
   "private": true,
   "description": "OPIc 수업용 강사-학생 스크립트 관리 웹앱",
   "type": "module",
-  "engines": { "node": ">=22.13" },
+  "engines": {
+    "node": ">=22.13"
+  },
   "scripts": {
     "dev": "node --watch --no-warnings=ExperimentalWarning server/index.js",
     "dev:client": "npm --prefix client run dev",
@@ -15,6 +17,7 @@
     "bcryptjs": "^2.4.3",
     "cookie-parser": "^1.4.7",
     "express": "^4.21.2",
-    "jsonwebtoken": "^9.0.2"
+    "jsonwebtoken": "^9.0.2",
+    "pg": "^8.23.1"
   }
 }

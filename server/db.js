@@ -1,50 +1,49 @@
-import { DatabaseSync } from 'node:sqlite';
-import fs from 'node:fs';
+// 데이터베이스 어댑터
+//  - DATABASE_URL / POSTGRES_URL 이 있으면 Postgres (Vercel + Neon 등 배포용)
+//  - 없으면 로컬 SQLite 파일 (개발/자체 서버용, Node 22.13+ 내장 node:sqlite)
+// 쿼리는 ? 자리표시자로 작성하고, 두 DB 에서 모두 동작하는 SQL 만 사용한다.
+//
+// 사용법: await db.all(sql, ...params) / db.get / db.run, await tx(async (q) => ...)
+
 import path from 'node:path';
+import fs from 'node:fs';
 
+export const DATABASE_URL = process.env.DATABASE_URL || process.env.POSTGRES_URL || '';
 export const DATA_DIR = process.env.DATA_DIR || path.resolve('data');
-fs.mkdirSync(DATA_DIR, { recursive: true });
 
-export const db = new DatabaseSync(path.join(DATA_DIR, 'opicclass.db'));
-
-db.exec(`
-PRAGMA journal_mode = WAL;
-PRAGMA foreign_keys = ON;
-
+const PG_SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id SERIAL PRIMARY KEY,
   role TEXT NOT NULL CHECK (role IN ('teacher','student')),
-  username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  username TEXT NOT NULL,
   password_hash TEXT NOT NULL,
   name TEXT NOT NULL,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+CREATE UNIQUE INDEX IF NOT EXISTS users_username_lower ON users (lower(username));
 
--- 강사-학생 연결 (친구 요청). accepted 상태가 되면 학생 공간이 생긴다.
 CREATE TABLE IF NOT EXISTS links (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id SERIAL PRIMARY KEY,
   teacher_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','accepted','rejected')),
   message TEXT NOT NULL DEFAULT '',
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  accepted_at TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  accepted_at TIMESTAMPTZ,
   UNIQUE (teacher_id, student_id)
 );
 
--- 학생 공간 안의 주제 폴더
 CREATE TABLE IF NOT EXISTS topics (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id SERIAL PRIMARY KEY,
   link_id INTEGER NOT NULL REFERENCES links(id) ON DELETE CASCADE,
   title TEXT NOT NULL,
   category TEXT NOT NULL DEFAULT '',
   sort INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
--- 주제 안의 문제 + 강사가 작성한 스크립트
 CREATE TABLE IF NOT EXISTS questions (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id SERIAL PRIMARY KEY,
   topic_id INTEGER NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
   level INTEGER NOT NULL CHECK (level BETWEEN 1 AND 6),
   qtype TEXT NOT NULL DEFAULT 'etc',
@@ -52,37 +51,109 @@ CREATE TABLE IF NOT EXISTS questions (
   script TEXT NOT NULL DEFAULT '',
   memo TEXT NOT NULL DEFAULT '',
   sort INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
--- 학생별 Background Survey 전략
 CREATE TABLE IF NOT EXISTS surveys (
   link_id INTEGER PRIMARY KEY REFERENCES links(id) ON DELETE CASCADE,
   data TEXT NOT NULL DEFAULT '{}',
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
--- 문장 번역 캐시 (강사가 수정하면 edited = 1)
 CREATE TABLE IF NOT EXISTS translations (
   source TEXT PRIMARY KEY,
   target TEXT NOT NULL,
   edited INTEGER NOT NULL DEFAULT 0,
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE INDEX IF NOT EXISTS idx_topics_link ON topics(link_id);
 CREATE INDEX IF NOT EXISTS idx_questions_topic ON questions(topic_id);
-`);
+`;
 
-export function tx(fn) {
-  db.exec('BEGIN');
-  try {
-    const r = fn();
-    db.exec('COMMIT');
-    return r;
-  } catch (e) {
-    db.exec('ROLLBACK');
-    throw e;
+// SQLite 는 SERIAL/TIMESTAMPTZ 대신 아래로 바꿔서 같은 스키마를 쓴다.
+const SQLITE_SCHEMA = PG_SCHEMA
+  .replace(/SERIAL PRIMARY KEY/g, 'INTEGER PRIMARY KEY AUTOINCREMENT')
+  .replace(/TIMESTAMPTZ/g, 'TEXT');
+
+function toPg(sql) {
+  let i = 0;
+  return sql.replace(/\?/g, () => `$${++i}`);
+}
+
+async function makePg() {
+  const { default: pg } = await import('pg');
+  const local = /localhost|127\.0\.0\.1/.test(DATABASE_URL);
+  const pool = new pg.Pool({
+    connectionString: DATABASE_URL,
+    ssl: local || /sslmode=disable/.test(DATABASE_URL) ? false : { rejectUnauthorized: false },
+    max: 3,
+  });
+  const wrap = (client) => ({
+    all: async (sql, ...p) => (await client.query(toPg(sql), p)).rows,
+    get: async (sql, ...p) => (await client.query(toPg(sql), p)).rows[0],
+    run: async (sql, ...p) => {
+      const r = await client.query(toPg(sql), p);
+      return { changes: r.rowCount };
+    },
+  });
+  await pool.query(PG_SCHEMA);
+  return {
+    ...wrap(pool),
+    kind: 'postgres',
+    tx: async (fn) => {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const r = await fn(wrap(client));
+        await client.query('COMMIT');
+        return r;
+      } catch (e) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw e;
+      } finally {
+        client.release();
+      }
+    },
+  };
+}
+
+async function makeSqlite() {
+  const { DatabaseSync } = await import('node:sqlite');
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const raw = new DatabaseSync(path.join(DATA_DIR, 'opicclass.db'));
+  raw.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+  raw.exec(SQLITE_SCHEMA);
+  const q = {
+    all: async (sql, ...p) => raw.prepare(sql).all(...p),
+    get: async (sql, ...p) => raw.prepare(sql).get(...p),
+    run: async (sql, ...p) => ({ changes: Number(raw.prepare(sql).run(...p).changes) }),
+  };
+  return {
+    ...q,
+    kind: 'sqlite',
+    tx: async (fn) => {
+      raw.exec('BEGIN');
+      try {
+        const r = await fn(q);
+        raw.exec('COMMIT');
+        return r;
+      } catch (e) {
+        raw.exec('ROLLBACK');
+        throw e;
+      }
+    },
+  };
+}
+
+let ready = null;
+export function getDb() {
+  if (!ready) {
+    ready = (DATABASE_URL ? makePg() : makeSqlite()).catch((e) => {
+      ready = null; // 다음 요청에서 다시 시도
+      throw e;
+    });
   }
+  return ready;
 }

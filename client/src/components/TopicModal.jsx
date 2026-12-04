@@ -48,7 +48,7 @@ export default function TopicModal({ linkId, existing, onClose, onCreated }) {
         {mode === 'bank' ? (
           <div className="modal-body">
             <div className="pick-group">
-              <h4>기본 · 롤플레이 · 돌발</h4>
+              <h4>기본 · 롤플레이 · 사회적 이슈 · 돌발</h4>
               <div className="picks">{PRESET_TOPICS.map((t) => <Chip key={t.key} k={t.key} label={t.title} />)}</div>
             </div>
             {SURVEY_PARTS.filter((p) => MULTI_PART_IDS.includes(p.id)).map((p) => (

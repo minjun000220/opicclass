@@ -1,0 +1,409 @@
+import express from 'express';
+import cookieParser from 'cookie-parser';
+import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { getDb, DATA_DIR, DATABASE_URL } from './db.js';
+import { translateSentences, saveTranslation } from './translate.js';
+import { getTopicTemplate } from '../shared/bank.js';
+import { QTYPE_IDS } from '../shared/qtypes.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+// JWT 비밀키
+//  1) JWT_SECRET 환경변수 (권장)
+//  2) Postgres 사용 시: DB 접속 주소에서 파생 (서버리스라 파일 저장 불가)
+//  3) 로컬 SQLite: data 폴더에 한 번 만들어 저장
+function loadSecret() {
+  if (process.env.JWT_SECRET) return process.env.JWT_SECRET;
+  if (DATABASE_URL) return crypto.createHash('sha256').update(`opicisgood:${DATABASE_URL}`).digest('hex');
+  const file = path.join(DATA_DIR, '.jwt_secret');
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  if (fs.existsSync(file)) return fs.readFileSync(file, 'utf8');
+  const s = crypto.randomBytes(48).toString('hex');
+  fs.writeFileSync(file, s, { mode: 0o600 });
+  return s;
+}
+const SECRET = loadSecret();
+const COOKIE = 'opic_token';
+
+export const app = express();
+app.set('trust proxy', 1);
+app.use(express.json({ limit: '1mb' }));
+app.use(cookieParser());
+
+// ---------- helpers ----------
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+// 모든 라우트는 async: 에러를 Express 에러 핸들러로 넘긴다.
+const routes = express.Router();
+for (const m of ['get', 'post', 'put', 'patch', 'delete']) {
+  const orig = routes[m].bind(routes);
+  routes[m] = (p, ...handlers) =>
+    orig(p, ...handlers.map((h) => (req, res, next) => Promise.resolve(h(req, res, next)).catch(next)));
+}
+
+// 요청마다 DB 준비
+app.use('/api', async (req, _res, next) => {
+  try {
+    req.db = await getDb();
+    next();
+  } catch (e) {
+    console.error('DB 연결 실패:', e);
+    next(new HttpError(503, '데이터베이스에 연결하지 못했습니다. 서버 설정(DATABASE_URL)을 확인하세요.'));
+  }
+});
+
+const publicUser = (u) => u && { id: u.id, role: u.role, username: u.username, name: u.name };
+const COUNT = (sql) => `CAST((${sql}) AS INTEGER)`;
+
+function setSession(req, res, user) {
+  const token = jwt.sign({ uid: user.id }, SECRET, { expiresIn: '30d' });
+  res.cookie(COOKIE, token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: req.secure,
+    maxAge: 30 * 24 * 3600 * 1000,
+  });
+}
+
+async function currentUser(req) {
+  const token = req.cookies[COOKIE];
+  if (!token) return null;
+  try {
+    const { uid } = jwt.verify(token, SECRET);
+    return (await req.db.get('SELECT * FROM users WHERE id = ?', uid)) || null;
+  } catch {
+    return null;
+  }
+}
+
+async function auth(req, _res, next) {
+  const user = await currentUser(req);
+  if (!user) throw new HttpError(401, '로그인이 필요합니다.');
+  req.user = user;
+  next();
+}
+
+function teacherOnly(req, _res, next) {
+  if (req.user.role !== 'teacher') throw new HttpError(403, '강사만 할 수 있습니다.');
+  next();
+}
+
+async function getSpace(db, linkId, user) {
+  const link = await db.get("SELECT * FROM links WHERE id = ? AND status = 'accepted'", Number(linkId) || 0);
+  if (!link || (link.teacher_id !== user.id && link.student_id !== user.id)) {
+    throw new HttpError(404, '학생 공간을 찾을 수 없습니다.');
+  }
+  return link;
+}
+async function getTopic(db, topicId, user) {
+  const topic = await db.get('SELECT * FROM topics WHERE id = ?', Number(topicId) || 0);
+  if (!topic) throw new HttpError(404, '주제를 찾을 수 없습니다.');
+  const link = await getSpace(db, topic.link_id, user);
+  return { topic, link };
+}
+async function getQuestion(db, qid, user) {
+  const q = await db.get('SELECT * FROM questions WHERE id = ?', Number(qid) || 0);
+  if (!q) throw new HttpError(404, '문제를 찾을 수 없습니다.');
+  const { topic, link } = await getTopic(db, q.topic_id, user);
+  return { q, topic, link };
+}
+const requireTeacherOf = (link, user) => {
+  if (link.teacher_id !== user.id) throw new HttpError(403, '담당 강사만 수정할 수 있습니다.');
+};
+
+const str = (v, max = 20000) => (typeof v === 'string' ? v.slice(0, max) : '');
+const level = (v) => {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 1 || n > 6) throw new HttpError(400, '레벨은 1~6 사이여야 합니다.');
+  return n;
+};
+const qtype = (v) => (QTYPE_IDS.includes(v) ? v : 'etc');
+
+// ---------- auth ----------
+routes.post('/auth/signup', async (req, res) => {
+  const role = req.body.role === 'teacher' ? 'teacher' : 'student';
+  const username = str(req.body.username, 40).trim();
+  const name = str(req.body.name, 40).trim();
+  const password = str(req.body.password, 200);
+  if (!/^[a-zA-Z0-9_.-]{3,30}$/.test(username)) throw new HttpError(400, '아이디는 영문/숫자 3~30자로 입력하세요.');
+  if (!name) throw new HttpError(400, '이름을 입력하세요.');
+  if (password.length < 6) throw new HttpError(400, '비밀번호는 6자 이상이어야 합니다.');
+  if (await req.db.get('SELECT 1 AS x FROM users WHERE lower(username) = lower(?)', username)) {
+    throw new HttpError(409, '이미 사용 중인 아이디입니다.');
+  }
+  const hash = await bcrypt.hash(password, 10);
+  const user = await req.db.get(
+    'INSERT INTO users (role, username, password_hash, name) VALUES (?, ?, ?, ?) RETURNING *',
+    role, username, hash, name,
+  );
+  setSession(req, res, user);
+  res.json({ user: publicUser(user) });
+});
+
+routes.post('/auth/login', async (req, res) => {
+  const user = await req.db.get('SELECT * FROM users WHERE lower(username) = lower(?)', str(req.body.username, 40).trim());
+  if (!user || !(await bcrypt.compare(str(req.body.password, 200), user.password_hash))) {
+    throw new HttpError(401, '아이디 또는 비밀번호가 올바르지 않습니다.');
+  }
+  setSession(req, res, user);
+  res.json({ user: publicUser(user) });
+});
+
+routes.post('/auth/logout', async (_req, res) => {
+  res.clearCookie(COOKIE);
+  res.json({ ok: true });
+});
+
+routes.get('/auth/me', async (req, res) => {
+  res.json({ user: publicUser(await currentUser(req)) || null });
+});
+
+// ---------- links (친구 요청) ----------
+const linkCounts = (alias) => `
+  ${COUNT(`SELECT COUNT(*) FROM topics tp WHERE tp.link_id = ${alias}.id`)} AS topic_count,
+  ${COUNT(`SELECT COUNT(*) FROM questions q JOIN topics tp ON q.topic_id = tp.id WHERE tp.link_id = ${alias}.id`)} AS question_count,
+  ${COUNT(`SELECT COUNT(*) FROM questions q JOIN topics tp ON q.topic_id = tp.id WHERE tp.link_id = ${alias}.id AND trim(q.script) <> ''`)} AS script_count`;
+
+routes.get('/links', auth, async (req, res) => {
+  const u = req.user;
+  const rows =
+    u.role === 'teacher'
+      ? await req.db.all(`
+          SELECT l.*, s.name AS other_name, s.username AS other_username, ${linkCounts('l')}
+          FROM links l JOIN users s ON s.id = l.student_id
+          WHERE l.teacher_id = ? AND l.status <> 'rejected'
+          ORDER BY CASE WHEN l.status = 'pending' THEN 0 ELSE 1 END, s.name`, u.id)
+      : await req.db.all(`
+          SELECT l.*, t.name AS other_name, t.username AS other_username, ${linkCounts('l')}
+          FROM links l JOIN users t ON t.id = l.teacher_id
+          WHERE l.student_id = ?
+          ORDER BY l.created_at DESC`, u.id);
+  res.json({ links: rows });
+});
+
+routes.post('/links', auth, async (req, res) => {
+  if (req.user.role !== 'student') throw new HttpError(403, '학생 계정만 강사에게 요청할 수 있습니다.');
+  const teacher = await req.db.get(
+    "SELECT * FROM users WHERE lower(username) = lower(?) AND role = 'teacher'",
+    str(req.body.teacherUsername, 40).trim(),
+  );
+  if (!teacher) throw new HttpError(404, '해당 아이디의 강사를 찾을 수 없습니다.');
+  const existing = await req.db.get('SELECT * FROM links WHERE teacher_id = ? AND student_id = ?', teacher.id, req.user.id);
+  const message = str(req.body.message, 200);
+  if (existing) {
+    if (existing.status === 'accepted') throw new HttpError(409, '이미 연결된 강사입니다.');
+    await req.db.run("UPDATE links SET status = 'pending', message = ?, created_at = CURRENT_TIMESTAMP WHERE id = ?", message, existing.id);
+  } else {
+    await req.db.run('INSERT INTO links (teacher_id, student_id, message) VALUES (?, ?, ?)', teacher.id, req.user.id, message);
+  }
+  res.json({ ok: true });
+});
+
+routes.post('/links/:id/:action(accept|reject)', auth, teacherOnly, async (req, res) => {
+  const link = await req.db.get('SELECT * FROM links WHERE id = ? AND teacher_id = ?', Number(req.params.id) || 0, req.user.id);
+  if (!link) throw new HttpError(404, '요청을 찾을 수 없습니다.');
+  if (req.params.action === 'accept') {
+    await req.db.run("UPDATE links SET status = 'accepted', accepted_at = CURRENT_TIMESTAMP WHERE id = ?", link.id);
+  } else {
+    await req.db.run("UPDATE links SET status = 'rejected' WHERE id = ?", link.id);
+  }
+  res.json({ ok: true });
+});
+
+routes.delete('/links/:id', auth, async (req, res) => {
+  const link = await req.db.get('SELECT * FROM links WHERE id = ?', Number(req.params.id) || 0);
+  if (!link || (link.teacher_id !== req.user.id && link.student_id !== req.user.id)) throw new HttpError(404, '연결을 찾을 수 없습니다.');
+  await req.db.run('DELETE FROM links WHERE id = ?', link.id);
+  res.json({ ok: true });
+});
+
+// ---------- 학생 공간 ----------
+async function spaceSummary(db, link) {
+  const teacher = await db.get('SELECT * FROM users WHERE id = ?', link.teacher_id);
+  const student = await db.get('SELECT * FROM users WHERE id = ?', link.student_id);
+  const topics = await db.all(`
+    SELECT t.*,
+      ${COUNT('SELECT COUNT(*) FROM questions q WHERE q.topic_id = t.id')} AS question_count,
+      ${COUNT("SELECT COUNT(*) FROM questions q WHERE q.topic_id = t.id AND trim(q.script) <> ''")} AS script_count
+    FROM topics t WHERE t.link_id = ? ORDER BY t.sort, t.id`, link.id);
+  return { link: { id: link.id, created_at: link.created_at }, teacher: publicUser(teacher), student: publicUser(student), topics };
+}
+
+routes.get('/spaces/:linkId', auth, async (req, res) => {
+  res.json(await spaceSummary(req.db, await getSpace(req.db, req.params.linkId, req.user)));
+});
+
+async function insertTopic(q, linkId, { title, category, questions }) {
+  const { s } = await q.get('SELECT COALESCE(MAX(sort), 0) + 1 AS s FROM topics WHERE link_id = ?', linkId);
+  const { id } = await q.get('INSERT INTO topics (link_id, title, category, sort) VALUES (?, ?, ?, ?) RETURNING id', linkId, title, category || '', s);
+  const list = questions || [];
+  if (list.length) {
+    // 한 번에 여러 행 삽입
+    const values = list.map(() => '(?, ?, ?, ?, ?)').join(', ');
+    const params = list.flatMap(([lv, type, text], i) => [id, lv, type, text, i]);
+    await q.run(`INSERT INTO questions (topic_id, level, qtype, text, sort) VALUES ${values}`, ...params);
+  }
+  return Number(id);
+}
+
+routes.post('/spaces/:linkId/topics', auth, async (req, res) => {
+  const link = await getSpace(req.db, req.params.linkId, req.user);
+  requireTeacherOf(link, req.user);
+  const keys = Array.isArray(req.body.templateKeys) ? req.body.templateKeys : [];
+  const ids = await req.db.tx(async (q) => {
+    if (keys.length) {
+      const existing = new Set((await q.all('SELECT title FROM topics WHERE link_id = ?', link.id)).map((t) => t.title));
+      const out = [];
+      for (const t of keys.map(getTopicTemplate).filter((t) => t && !existing.has(t.title))) {
+        existing.add(t.title);
+        out.push(await insertTopic(q, link.id, { ...t, questions: req.body.withQuestions === false ? [] : t.questions }));
+      }
+      return out;
+    }
+    const title = str(req.body.title, 60).trim();
+    if (!title) throw new HttpError(400, '주제 이름을 입력하세요.');
+    return [await insertTopic(q, link.id, { title, category: str(req.body.category, 30) })];
+  });
+  res.json({ ids, ...(await spaceSummary(req.db, link)) });
+});
+
+routes.patch('/topics/:id', auth, async (req, res) => {
+  const { topic, link } = await getTopic(req.db, req.params.id, req.user);
+  requireTeacherOf(link, req.user);
+  const title = str(req.body.title, 60).trim() || topic.title;
+  const category = req.body.category !== undefined ? str(req.body.category, 30) : topic.category;
+  await req.db.run('UPDATE topics SET title = ?, category = ? WHERE id = ?', title, category, topic.id);
+  res.json({ ok: true });
+});
+
+routes.delete('/topics/:id', auth, async (req, res) => {
+  const { topic, link } = await getTopic(req.db, req.params.id, req.user);
+  requireTeacherOf(link, req.user);
+  await req.db.run('DELETE FROM topics WHERE id = ?', topic.id);
+  res.json({ ok: true });
+});
+
+routes.post('/spaces/:linkId/topics/reorder', auth, async (req, res) => {
+  const link = await getSpace(req.db, req.params.linkId, req.user);
+  requireTeacherOf(link, req.user);
+  const ids = (req.body.ids || []).map(Number);
+  await req.db.tx(async (q) => {
+    for (let i = 0; i < ids.length; i++) await q.run('UPDATE topics SET sort = ? WHERE id = ? AND link_id = ?', i, ids[i], link.id);
+  });
+  res.json({ ok: true });
+});
+
+// ---------- 문제 / 스크립트 ----------
+routes.get('/topics/:id/questions', auth, async (req, res) => {
+  const { topic } = await getTopic(req.db, req.params.id, req.user);
+  const questions = await req.db.all('SELECT * FROM questions WHERE topic_id = ? ORDER BY level, sort, id', topic.id);
+  res.json({ topic, questions });
+});
+
+routes.post('/topics/:id/questions', auth, async (req, res) => {
+  const { topic, link } = await getTopic(req.db, req.params.id, req.user);
+  requireTeacherOf(link, req.user);
+  const text = str(req.body.text, 2000).trim();
+  if (!text) throw new HttpError(400, '문제를 입력하세요.');
+  const { s } = await req.db.get('SELECT COALESCE(MAX(sort), 0) + 1 AS s FROM questions WHERE topic_id = ?', topic.id);
+  const question = await req.db.get(
+    'INSERT INTO questions (topic_id, level, qtype, text, script, sort) VALUES (?, ?, ?, ?, ?, ?) RETURNING *',
+    topic.id, level(req.body.level), qtype(req.body.qtype), text, str(req.body.script), s,
+  );
+  res.json({ question });
+});
+
+routes.patch('/questions/:id', auth, async (req, res) => {
+  const { q, link } = await getQuestion(req.db, req.params.id, req.user);
+  requireTeacherOf(link, req.user);
+  const b = req.body;
+  const question = await req.db.get(
+    'UPDATE questions SET level = ?, qtype = ?, text = ?, script = ?, memo = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? RETURNING *',
+    b.level !== undefined ? level(b.level) : q.level,
+    b.qtype !== undefined ? qtype(b.qtype) : q.qtype,
+    b.text !== undefined ? str(b.text, 2000).trim() || q.text : q.text,
+    b.script !== undefined ? str(b.script) : q.script,
+    b.memo !== undefined ? str(b.memo, 5000) : q.memo,
+    q.id,
+  );
+  res.json({ question });
+});
+
+routes.delete('/questions/:id', auth, async (req, res) => {
+  const { q, link } = await getQuestion(req.db, req.params.id, req.user);
+  requireTeacherOf(link, req.user);
+  await req.db.run('DELETE FROM questions WHERE id = ?', q.id);
+  res.json({ ok: true });
+});
+
+// PDF 정리용: 공간 전체 스크립트
+routes.get('/spaces/:linkId/export', auth, async (req, res) => {
+  const link = await getSpace(req.db, req.params.linkId, req.user);
+  const summary = await spaceSummary(req.db, link);
+  const questions = await req.db.all(`
+    SELECT q.* FROM questions q JOIN topics t ON t.id = q.topic_id
+    WHERE t.link_id = ? ORDER BY t.sort, t.id, q.level, q.sort, q.id`, link.id);
+  res.json({ ...summary, questions });
+});
+
+// ---------- 설문 전략 ----------
+routes.get('/spaces/:linkId/survey', auth, async (req, res) => {
+  const link = await getSpace(req.db, req.params.linkId, req.user);
+  const row = await req.db.get('SELECT * FROM surveys WHERE link_id = ?', link.id);
+  res.json({ survey: row ? JSON.parse(row.data) : null, updated_at: row?.updated_at || null });
+});
+
+routes.put('/spaces/:linkId/survey', auth, async (req, res) => {
+  const link = await getSpace(req.db, req.params.linkId, req.user);
+  const data = JSON.stringify(req.body.survey || {});
+  if (data.length > 50000) throw new HttpError(400, '설문 데이터가 너무 큽니다.');
+  await req.db.run(`INSERT INTO surveys (link_id, data, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+    ON CONFLICT(link_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`, link.id, data);
+  res.json({ ok: true });
+});
+
+// ---------- 번역 ----------
+routes.post('/translate', auth, async (req, res) => {
+  const sentences = Array.isArray(req.body.sentences) ? req.body.sentences.map((s) => str(s, 1000)) : [];
+  res.json(await translateSentences(sentences));
+});
+
+routes.put('/translate', auth, teacherOnly, async (req, res) => {
+  const source = str(req.body.source, 1000).trim();
+  const target = str(req.body.target, 2000).trim();
+  if (!source || !target) throw new HttpError(400, '번역 내용을 입력하세요.');
+  await saveTranslation(source, target);
+  res.json({ ok: true });
+});
+
+routes.get('/health', async (req, res) => {
+  res.json({ ok: true, db: req.db.kind });
+});
+
+app.use('/api', routes);
+app.use('/api', (_req, _res, next) => next(new HttpError(404, 'Not found')));
+
+// ---------- 프론트엔드 (자체 서버로 실행할 때만; Vercel 은 정적 파일을 따로 서빙) ----------
+const dist = path.resolve(__dirname, '../client/dist');
+if (!process.env.VERCEL && fs.existsSync(dist)) {
+  app.use(express.static(dist));
+  app.get('*', (_req, res) => res.sendFile(path.join(dist, 'index.html')));
+}
+
+app.use((err, _req, res, _next) => {
+  const status = err.status || 500;
+  if (status >= 500) console.error(err);
+  res.status(status).json({ error: status === 500 ? '서버 오류가 발생했습니다.' : err.message });
+});
+
+export default app;

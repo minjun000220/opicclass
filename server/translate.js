@@ -1,4 +1,4 @@
-import { db } from './db.js';
+import { getDb } from './db.js';
 
 // 번역 공급자 선택:
 //  - DEEPL_API_KEY 가 있으면 DeepL
@@ -50,33 +50,34 @@ function provider() {
   return mymemory;
 }
 
-const getStmt = db.prepare('SELECT source, target, edited FROM translations WHERE source = ?');
-const putStmt = db.prepare(`
-  INSERT INTO translations (source, target, edited, updated_at) VALUES (?, ?, ?, datetime('now'))
+const PUT_SQL = `
+  INSERT INTO translations (source, target, edited, updated_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)
   ON CONFLICT(source) DO UPDATE SET target = excluded.target, edited = excluded.edited, updated_at = excluded.updated_at
   WHERE translations.edited = 0 OR excluded.edited = 1
-`);
+`;
 
 export async function translateSentences(sentences) {
+  const db = await getDb();
   const unique = [...new Set(sentences.map((s) => s.trim()).filter(Boolean))].slice(0, 200);
   const result = new Map();
   const missing = [];
-  for (const s of unique) {
-    const row = getStmt.get(s);
-    if (row) result.set(s, { target: row.target, edited: !!row.edited });
-    else missing.push(s);
-  }
+  const rows = unique.length
+    ? await db.all(`SELECT source, target, edited FROM translations WHERE source IN (${unique.map(() => '?').join(',')})`, ...unique)
+    : [];
+  rows.forEach((row) => result.set(row.source, { target: row.target, edited: !!row.edited }));
+  unique.forEach((s) => !result.has(s) && missing.push(s));
   let error = null;
   if (missing.length) {
     try {
       const translated = await provider()(missing);
-      missing.forEach((s, i) => {
+      for (let i = 0; i < missing.length; i++) {
+        const s = missing[i];
         const t = translated[i];
         if (t) {
-          putStmt.run(s, t, 0);
+          await db.run(PUT_SQL, s, t, 0);
           result.set(s, { target: t, edited: false });
         }
-      });
+      }
     } catch (e) {
       error = `자동 번역을 가져오지 못했습니다 (${e.message}).`;
     }
@@ -90,6 +91,7 @@ export async function translateSentences(sentences) {
   };
 }
 
-export function saveTranslation(source, target) {
-  putStmt.run(source.trim(), target.trim(), 1);
+export async function saveTranslation(source, target) {
+  const db = await getDb();
+  await db.run(PUT_SQL, source.trim(), target.trim(), 1);
 }

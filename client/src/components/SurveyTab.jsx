@@ -50,7 +50,7 @@ export default function SurveyTab({ linkId, isTeacher, onTopicsCreated }) {
     const keys = ['intro'];
     if (answers.residence) keys.push('home');
     MULTI_PART_IDS.forEach((p) => (answers[p] || []).forEach((id) => keys.push(id)));
-    keys.push('roleplay', 'unexpected');
+    keys.push('roleplay', 'social', 'unexpected');
     if (dirty) await save();
     const d = await api.post(`/api/spaces/${linkId}/topics`, { templateKeys: keys, withQuestions: true });
     await onTopicsCreated();
