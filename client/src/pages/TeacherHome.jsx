@@ -64,7 +64,7 @@ export default function TeacherHome() {
 
       <div className="toolbar">
         <input className="search" placeholder="학생 이름 / 아이디 검색" value={q} onChange={(e) => setQ(e.target.value)} />
-        <span className="muted">총 {links.filter((l) => l.status === 'accepted').length}명</span>
+        <span className="muted nowrap">총 {links.filter((l) => l.status === 'accepted').length}명</span>
       </div>
 
       {students.length === 0 ? (

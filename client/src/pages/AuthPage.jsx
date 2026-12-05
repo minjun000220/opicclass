@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api } from '../lib/api.js';
 import { useAuth } from '../App.jsx';
+import InstallApp from '../components/InstallApp.jsx';
 import Logo from '../components/Logo.jsx';
 
 export default function AuthPage({ mode }) {
@@ -38,7 +39,9 @@ export default function AuthPage({ mode }) {
           <li>주제별 기출 문제 · 묘사/루틴/경험/비교/롤플레이 유형별 정리</li>
           <li>문제 듣기와 스크립트 읽기 (속도 조절)</li>
           <li>문장별 번역 · 설문(Background Survey) 전략 · PDF 정리</li>
+          <li>실전처럼 푸는 OPIc 모의고사</li>
         </ul>
+        <div className="auth-install"><InstallApp className="btn soft" /></div>
       </div>
       <form className="auth-card" onSubmit={submit}>
         <h2>{signup ? '계정 만들기' : '로그인'}</h2>
