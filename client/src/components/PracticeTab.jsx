@@ -93,6 +93,8 @@ function Practice({ q, isTeacher, onSaved }) {
   const stopSpeak = useRef(() => {});
 
   const target = scope == null ? sentences.join(' ') : sentences[scope];
+  // 화면에는 문장마다 한 줄씩 보여 준다.
+  const lines = scope == null ? sentences : [sentences[scope]];
   useEffect(() => () => { wantRef.current = false; recRef.current?.abort?.(); stopSpeak.current(); }, []);
   useEffect(() => { setResult(null); setHeard(''); setTyped(''); setMsg(''); }, [scope, mode]);
 
@@ -171,6 +173,18 @@ function Practice({ q, isTeacher, onSaved }) {
     });
   }, [result, scope, sentences]);
 
+  // 결과 단어들을 문장(줄)별로 나눈다. 문장의 단어 수와 비교 결과의 단어 수는 같다.
+  const markedLines = useMemo(() => {
+    if (!result) return [];
+    let pos = 0;
+    return lines.map((l) => {
+      const n = l.split(/\s+/).filter(Boolean).length;
+      const ws = result.words.slice(pos, pos + n);
+      pos += n;
+      return ws;
+    });
+  }, [result, lines]);
+
   const unclearWords = result ? result.words.filter((w) => w.state === 'unclear') : [];
   const phrases = result ? missingPhrases(result.words) : [];
   const showText = mode === 'read' || peek || result;
@@ -209,15 +223,19 @@ function Practice({ q, isTeacher, onSaved }) {
 
         <div className={`pr-script ${showText ? '' : 'covered'}`}>
           {result ? (
-            <p className="marked">
-              {result.words.map((w, i) => (
-                <span key={i}><span className={`w ${w.state}`} title={w.state === 'unclear' ? `"${w.heard.join(' ')}"(으)로 들렸어요` : w.state === 'missing' ? '빠뜨린 단어' : ''}>{w.text}</span>{' '}</span>
+            <div className="lines marked">
+              {markedLines.map((ws, li) => (
+                <p key={li}>
+                  {ws.map((w, i) => (
+                    <span key={i}><span className={`w ${w.state}`} title={w.state === 'unclear' ? `"${w.heard.join(' ')}"(으)로 들렸어요` : w.state === 'missing' ? '빠뜨린 단어' : ''}>{w.text}</span>{' '}</span>
+                  ))}
+                </p>
               ))}
-            </p>
-          ) : showText ? (
-            <p>{mode === 'hint' && !peek ? target.split(/\s+/).map(hintWord).join(' ') : target}</p>
-          ) : mode === 'hint' ? (
-            <p className="hint">{target.split(/\s+/).map(hintWord).join(' ')}</p>
+            </div>
+          ) : showText || mode === 'hint' ? (
+            <div className={`lines ${mode === 'hint' && !peek ? 'hint' : ''}`}>
+              {lines.map((l, li) => <p key={li}>{mode === 'hint' && !peek ? l.split(/\s+/).map(hintWord).join(' ') : l}</p>)}
+            </div>
           ) : (
             <div className="cover-msg">
               <span>🙈 스크립트가 가려져 있어요</span>

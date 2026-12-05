@@ -645,3 +645,7 @@ label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-w
 .answer-cover { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; pointer-events: none; color: var(--sub); text-align: center; padding: 12px; }
 .answer-cover b { color: var(--text); }
 .answer-cover span { font-size: 13px; }
+.pr-script .lines { display: flex; flex-direction: column; gap: 8px; }
+.pr-script .lines p { margin: 0; white-space: normal; }
+.pr-script .lines.hint p { letter-spacing: .04em; color: #495057; font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: 15px; }
+.practice { width: 100%; box-sizing: border-box; }
