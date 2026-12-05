@@ -9,6 +9,8 @@ import path from 'node:path';
 import fs from 'node:fs';
 
 export const DATABASE_URL = process.env.DATABASE_URL || process.env.POSTGRES_URL || '';
+// 접속 주소의 호스트에서 지역만 뽑는다 (예: ap-southeast-1). 비밀 정보는 노출하지 않는다.
+export const DB_REGION = (DATABASE_URL.match(/@[^/]*?\.((?:[a-z]{2}-)?[a-z]+-[a-z]+-\d)\./) || [])[1] || '';
 export const DATA_DIR = process.env.DATA_DIR || path.resolve('data');
 
 const PG_SCHEMA = `
@@ -117,8 +119,9 @@ async function makePg() {
       return { changes: r.rowCount };
     },
   });
-  await pool.query(PG_SCHEMA);
-  for (const sql of MIGRATIONS) await pool.query(sql.replace('ADD COLUMN', 'ADD COLUMN IF NOT EXISTS'));
+  // 스키마 + 마이그레이션을 한 번에 보내 왕복 횟수를 줄인다 (콜드 스타트 단축).
+  const migrations = MIGRATIONS.map((sql) => sql.replace('ADD COLUMN', 'ADD COLUMN IF NOT EXISTS')).join(';\n');
+  await pool.query(`${PG_SCHEMA}\n${migrations};`);
   return {
     ...wrap(pool),
     kind: 'postgres',

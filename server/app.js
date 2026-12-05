@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { getDb, DATA_DIR, DATABASE_URL } from './db.js';
+import { getDb, DATA_DIR, DATABASE_URL, DB_REGION } from './db.js';
 import { translateSentences, saveTranslation } from './translate.js';
 import { getTopicTemplate } from '../shared/bank.js';
 import { QTYPE_IDS } from '../shared/qtypes.js';
@@ -231,15 +231,18 @@ routes.delete('/links/:id', auth, async (req, res) => {
 const isTeacherOf = (link, user) => link.teacher_id === user.id;
 
 async function spaceSummary(db, link, user) {
-  const teacher = await db.get('SELECT * FROM users WHERE id = ?', link.teacher_id);
-  const student = await db.get('SELECT * FROM users WHERE id = ?', link.student_id);
   const v = isTeacherOf(link, user) ? '' : ' AND q.visible = 1';
-  let topics = await db.all(`
+  // 서로 독립적인 쿼리는 동시에 보낸다.
+  let [teacher, student, topics] = await Promise.all([
+    db.get('SELECT * FROM users WHERE id = ?', link.teacher_id),
+    db.get('SELECT * FROM users WHERE id = ?', link.student_id),
+    db.all(`
     SELECT t.*,
       ${COUNT(`SELECT COUNT(*) FROM questions q WHERE q.topic_id = t.id${v}`)} AS question_count,
       ${COUNT(`SELECT COUNT(*) FROM questions q WHERE q.topic_id = t.id AND q.visible = 1`)} AS visible_count,
       ${COUNT(`SELECT COUNT(*) FROM questions q WHERE q.topic_id = t.id AND trim(q.script) <> ''${v}`)} AS script_count
-    FROM topics t WHERE t.link_id = ? ORDER BY t.sort, t.id`, link.id);
+    FROM topics t WHERE t.link_id = ? ORDER BY t.sort, t.id`, link.id),
+  ]);
   if (!isTeacherOf(link, user)) topics = topics.filter((t) => t.question_count > 0);
   return { link: { id: link.id, created_at: link.created_at, mock_enabled: !!Number(link.mock_enabled) }, teacher: publicUser(teacher), student: publicUser(student), topics };
 }
@@ -463,7 +466,9 @@ routes.put('/translate', auth, teacherOnly, async (req, res) => {
 });
 
 routes.get('/health', async (req, res) => {
-  res.json({ ok: true, db: req.db.kind });
+  const t = Date.now();
+  await req.db.get('SELECT 1 AS x');
+  res.json({ ok: true, db: req.db.kind, dbRegion: DB_REGION || undefined, fnRegion: process.env.VERCEL_REGION || undefined, dbPingMs: Date.now() - t });
 });
 
 app.use('/api', routes);
