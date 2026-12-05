@@ -1,0 +1,479 @@
+import { useEffect, useRef, useState } from 'react';
+import { api } from '../lib/api.js';
+import { speakOnce, makeRecognizer, speechSupported } from '../lib/speech.js';
+import { startMock, finishMock, roughGrade, MOCK_TOTAL, MOCK_SECONDS, MOCK_TYPE_LABEL, GRADES } from '@shared/mock.js';
+import { SELF_ASSESSMENT, MULTI_PART_IDS, findOption } from '@shared/survey.js';
+import { hasPastQuestions } from '@shared/bank.js';
+
+const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.max(0, s) % 60).padStart(2, '0')}`;
+const wc = (t) => (t.match(/[A-Za-z']+/g) || []).length;
+const dateText = (d) => new Date(String(d).replace(' ', 'T') + (String(d).includes('Z') || String(d).includes('+') ? '' : 'Z')).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+const TIPS = {
+  intro: '자기소개는 채점에 거의 반영되지 않아요. 1분 이내로 짧게, 긴장 풀기용으로.',
+  describe: '묘사: 위치 → 생김새 → 특징 → 내 느낌 순서로. 형용사를 다양하게.',
+  routine: '루틴: First / After that / Finally 같은 연결어로 순서를 분명하게.',
+  experience: '경험: 언제·어디서·누구와 → 사건 → 결말과 느낀 점. 과거 시제를 일관되게.',
+  compare: '비교: 과거 vs 현재를 구체적인 예시 2개 이상으로 대조.',
+  issue: '이슈: 문제 제기 → 원인 → 영향 → 내 의견/해결책.',
+  rp_ask: '질문하기: 인사 + 상황 설명 + 질문 3~4개 + 마무리 인사.',
+  rp_solve: '문제 해결: 상황 설명 → 대안 2~3개 제시 → 사과/감사로 마무리.',
+  rp_exp: '관련 경험: 롤플레이와 비슷한 실제 경험을 과거 시제로.',
+  ask_ava: '면접관에게 질문: 의문사를 다양하게 (what, where, how often…) 3~4개.',
+};
+
+export default function MockTab({ linkId, space, isTeacher, reload }) {
+  const enabled = space.link.mock_enabled;
+  const storeKey = `oig.mock.run.${linkId}.${isTeacher ? 't' : 's'}`;
+  const [run, setRun] = useState(() => {
+    try { return JSON.parse(localStorage.getItem(storeKey) || 'null'); } catch { return null; }
+  });
+  const [survey, setSurvey] = useState(null);
+  const [attempts, setAttempts] = useState(null);
+  const [toggling, setToggling] = useState(false);
+
+  useEffect(() => {
+    api.get(`/api/spaces/${linkId}/survey`).then((d) => setSurvey(d.survey || {}));
+    loadAttempts();
+  }, [linkId]);
+  useEffect(() => {
+    if (run) localStorage.setItem(storeKey, JSON.stringify(run));
+    else localStorage.removeItem(storeKey);
+  }, [run, storeKey]);
+
+  const loadAttempts = () => api.get(`/api/spaces/${linkId}/mock/attempts`).then((d) => setAttempts(d.attempts));
+
+  const toggle = async () => {
+    setToggling(true);
+    try {
+      await api.put(`/api/spaces/${linkId}/mock`, { enabled: !enabled });
+      await reload();
+    } finally {
+      setToggling(false);
+    }
+  };
+
+  // 학생이 진행 중이던 시험은 강사가 잠가도 결과까지는 볼 수 있게 둔다.
+  if (run) {
+    return (
+      <MockRunner
+        linkId={linkId}
+        run={run}
+        setRun={setRun}
+        preview={isTeacher}
+        onSaved={loadAttempts}
+      />
+    );
+  }
+
+  if (!survey) return <div className="loading">불러오는 중…</div>;
+
+  const picked = MULTI_PART_IDS.flatMap((p) => survey.answers?.[p] || []);
+  const pastTopics = picked.filter(hasPastQuestions).map((id) => findOption(id)?.ko).filter(Boolean);
+
+  return (
+    <div className="mock">
+      {isTeacher && (
+        <div className={`card mock-gate ${enabled ? 'on' : ''}`}>
+          <div className="grow">
+            <h3>{enabled ? '학생이 모의고사를 볼 수 있어요' : '모의고사가 잠겨 있어요'}</h3>
+            <p className="muted small">
+              {enabled
+                ? `${space.student.name} 학생 계정의 모의고사 탭이 열려 있어요. 응시하면 아래에 기록이 남아요.`
+                : `열어 주기 전까지 ${space.student.name} 학생에게는 🔒 표시만 보여요.`}
+            </p>
+          </div>
+          <button className={`switch ${enabled ? 'on' : ''}`} role="switch" aria-checked={enabled} disabled={toggling} onClick={toggle}>
+            <i />
+            <span>{enabled ? '열림' : '잠김'}</span>
+          </button>
+        </div>
+      )}
+
+      {!isTeacher && !enabled ? (
+        <div className="card mock-locked">
+          <div className="lock">🔒</div>
+          <h3>모의고사가 아직 잠겨 있어요</h3>
+          <p className="muted">{space.teacher.name} 선생님이 열어 주시면 여기서 실전처럼 15문항 모의고사를 볼 수 있어요.</p>
+        </div>
+      ) : (
+        <StartCard
+          survey={survey}
+          pastTopics={pastTopics}
+          isTeacher={isTeacher}
+          onStart={(opts) => setRun(newRun(linkId, survey, opts))}
+        />
+      )}
+
+      <AttemptList attempts={attempts} isTeacher={isTeacher} studentName={space.student.name} onDelete={async (id) => {
+        if (!confirm('이 응시 기록을 지울까요?')) return;
+        await api.del(`/api/mock/attempts/${id}`);
+        loadAttempts();
+      }} />
+    </div>
+  );
+}
+
+function recentKey(linkId) { return `oig.mock.recent.${linkId}`; }
+
+function newRun(linkId, survey, { level, mode }) {
+  let recent = [];
+  try { recent = JSON.parse(localStorage.getItem(recentKey(linkId)) || '[]'); } catch { /* 없음 */ }
+  const { qs, ctx } = startMock({ survey, level, recent });
+  return {
+    level, mode, qs, ctx, i: 0, step: 'exam', adj: 0,
+    answers: Array(MOCK_TOTAL).fill(''), secs: Array(MOCK_TOTAL).fill(0), heard: Array(MOCK_TOTAL).fill(0), shown: Array(MOCK_TOTAL).fill(false),
+    left: MOCK_SECONDS, saved: false,
+  };
+}
+
+function StartCard({ survey, pastTopics, isTeacher, onStart }) {
+  const [level, setLevel] = useState(survey.selfLevel || 4);
+  const [mode, setMode] = useState('real');
+  return (
+    <div className="card mock-start">
+      <div className="mock-hero">
+        <div>
+          <h2>OPIc 모의고사</h2>
+          <p className="muted">자기소개 → 설문 주제 → 돌발 → 롤플레이 → 비교·이슈까지 15문항, 40분. 문제는 선생님이 정리한 기출에서 매번 다르게 나와요.</p>
+        </div>
+        <ol className="mock-flow">
+          <li><b>1</b>자기소개</li>
+          <li><b>2–7</b>설문 주제</li>
+          <li><b>8–10</b>돌발</li>
+          <li><b>11–13</b>롤플레이</li>
+          <li><b>14–15</b>{level >= 5 ? '비교·이슈' : '질문·비교'}</li>
+        </ol>
+      </div>
+
+      <div className="mock-topics">
+        <h4>출제 설문 주제</h4>
+        {pastTopics.length ? (
+          <div className="picks">{['집/거주지', ...pastTopics].map((t) => <span className="pick on static" key={t}>{t}</span>)}</div>
+        ) : (
+          <p className="muted small">설문 전략에 기출 주제가 아직 선택되지 않아서, 집/거주지와 기출 설문 주제 중에서 무작위로 나와요.</p>
+        )}
+      </div>
+
+      <div>
+        <h4>Self Assessment 난이도</h4>
+        <div className="mock-levels">
+          {SELF_ASSESSMENT.map((s) => (
+            <button key={s.level} className={`level-chip ${level === s.level ? 'on' : ''}`} onClick={() => setLevel(s.level)} title={s.desc}>
+              Lv.{s.level}
+            </button>
+          ))}
+        </div>
+        <p className="muted small">{SELF_ASSESSMENT.find((s) => s.level === level)?.desc}</p>
+      </div>
+
+      <div className="mock-mode">
+        <h4>모드</h4>
+        <div className="seg">
+          <button className={mode === 'real' ? 'on' : ''} onClick={() => setMode('real')}>실전 · 듣기만</button>
+          <button className={mode === 'practice' ? 'on' : ''} onClick={() => setMode('practice')}>연습 · 텍스트·팁 표시</button>
+        </div>
+      </div>
+
+      {!speechSupported && <p className="error small">이 브라우저는 음성 읽기를 지원하지 않아 질문이 글자로 보여요.</p>}
+      <button className="btn primary mock-go" onClick={() => onStart({ level, mode })}>
+        {isTeacher ? '미리 풀어 보기 (기록 안 남음)' : '모의고사 시작'}
+      </button>
+    </div>
+  );
+}
+
+function MockRunner({ linkId, run, setRun, preview, onSaved }) {
+  const update = (patch) => setRun((r) => (r ? { ...r, ...(typeof patch === 'function' ? patch(r) : patch) } : r));
+
+  if (run.step === 'adjust') {
+    const choose = (adj) => {
+      const lv = Math.max(1, Math.min(6, run.level + adj));
+      const rest = finishMock(run.ctx, lv);
+      update({ qs: [...run.qs.slice(0, 7), ...rest], adj, step: 'exam', i: 7 });
+    };
+    return (
+      <div className="card mock-adjust">
+        <h2>난이도 재조정</h2>
+        <p className="muted">실제 시험처럼 7번 이후 남은 문제의 난이도를 다시 고를 수 있어요.</p>
+        <div className="row">
+          <button className="btn ghost" onClick={() => choose(-1)}>쉬운 질문</button>
+          <button className="btn primary" onClick={() => choose(0)}>비슷한 질문</button>
+          <button className="btn ghost" onClick={() => choose(1)}>어려운 질문</button>
+        </div>
+      </div>
+    );
+  }
+
+  if (run.step === 'result') {
+    return <MockResult linkId={linkId} run={run} preview={preview} update={update} onSaved={onSaved} onClose={() => setRun(null)} />;
+  }
+
+  return <ExamScreen run={run} update={update} />;
+}
+
+function ExamScreen({ run, update }) {
+  const q = run.qs[run.i];
+  const practice = run.mode === 'practice';
+  const [speaking, setSpeaking] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [partial, setPartial] = useState('');
+  const [confirmEnd, setConfirmEnd] = useState(false);
+  const recRef = useRef(null);
+  const stopSpeak = useRef(() => {});
+  const total = run.qs.length < MOCK_TOTAL && run.i < 7 ? MOCK_TOTAL : run.qs.length;
+
+  // 타이머: 전체 남은 시간 + 문항별 경과
+  useEffect(() => {
+    const t = setInterval(() => {
+      update((r) => {
+        const secs = [...r.secs];
+        secs[r.i]++;
+        const left = r.left - 1;
+        return left <= 0 ? { secs, left: 0, step: 'result' } : { secs, left };
+      });
+    }, 1000);
+    return () => clearInterval(t);
+  }, []);
+
+  useEffect(() => () => { stopSpeak.current(); recRef.current?.abort?.(); }, []);
+  useEffect(() => { setPartial(''); setConfirmEnd(false); }, [run.i]);
+
+  const play = () => {
+    stopListening();
+    update((r) => { const heard = [...r.heard]; heard[r.i]++; return { heard }; });
+    setSpeaking(true);
+    stopSpeak.current = speakOnce(q.q, {
+      onEnd: (ok) => {
+        setSpeaking(false);
+        if (!ok) update((r) => { const shown = [...r.shown]; shown[r.i] = true; return { shown }; });
+      },
+    });
+  };
+
+  const setAnswer = (text) => update((r) => { const answers = [...r.answers]; answers[r.i] = text; return { answers }; });
+
+  const stopListening = () => { recRef.current?.stop(); };
+  const toggleMic = () => {
+    if (listening) return stopListening();
+    stopSpeak.current();
+    const rec = makeRecognizer();
+    if (!rec) return;
+    recRef.current = rec;
+    rec.onresult = (e) => {
+      let interim = '';
+      for (let k = e.resultIndex; k < e.results.length; k++) {
+        const res = e.results[k];
+        if (res.isFinal) update((r) => { const answers = [...r.answers]; answers[r.i] = `${answers[r.i].trim()} ${res[0].transcript.trim()}`.trim(); return { answers }; });
+        else interim += res[0].transcript;
+      }
+      setPartial(interim);
+    };
+    rec.onend = () => { setListening(false); setPartial(''); };
+    rec.onerror = () => { setListening(false); setPartial(''); };
+    rec.start();
+    setListening(true);
+  };
+
+  const next = () => {
+    stopSpeak.current();
+    stopListening();
+    if (run.i === 6) return update({ step: 'adjust' });
+    if (run.i >= run.qs.length - 1) return update({ step: 'result' });
+    update({ i: run.i + 1 });
+  };
+
+  const heard = run.heard[run.i];
+  const canPlay = practice ? !speaking : heard === 0 && !speaking;
+  const canReplay = !practice && heard === 1 && !speaking;
+  const textOn = practice || run.shown[run.i] || !speechSupported;
+  const answer = run.answers[run.i];
+  const hasMic = !!(typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition));
+
+  return (
+    <div className="exam">
+      <div className="exam-top">
+        <div className="strip">
+          {Array.from({ length: MOCK_TOTAL }, (_, k) => (
+            <i key={k} className={`${k < run.i ? 'done' : k === run.i ? 'now' : ''} ${k === 7 ? 'sep' : ''}`} title={`Q${k + 1}`} />
+          ))}
+        </div>
+        <div className={`clock ${run.left < 300 ? 'low' : ''}`}>남은 시간 <b>{fmt(run.left)}</b></div>
+      </div>
+
+      <div className="exam-grid">
+        <section className="card booth">
+          <div className="qno"><b>{run.i + 1}</b> / {total}
+            {practice && <span className={`qt qt-${q.t === 'rp_exp' ? 'experience' : q.t === 'ask_ava' ? 'rp_ask' : q.t}`}>{MOCK_TYPE_LABEL[q.t]}</span>}
+            {practice && q.topic && <span className="muted small"> · {q.topic}</span>}
+          </div>
+          <div className={`ava ${speaking ? 'talk' : ''}`} aria-hidden="true">
+            <div className="face">A</div>
+            <div className="bars">{Array.from({ length: 12 }, (_, k) => <i key={k} style={{ animationDelay: `${(k % 5) * 0.12}s` }} />)}</div>
+          </div>
+          <div className="row">
+            <button className="btn primary" disabled={!canPlay} onClick={play}>{speaking ? '재생 중…' : practice && heard ? '▶ 다시 듣기' : '▶ 질문 듣기'}</button>
+            {!practice && <button className="btn ghost" disabled={!canReplay} onClick={play}>다시 듣기 (1회)</button>}
+            {!textOn && <button className="btn ghost" onClick={() => update((r) => { const shown = [...r.shown]; shown[r.i] = true; return { shown }; })}>텍스트 보기</button>}
+          </div>
+          <div className={`qtext ${textOn ? '' : 'hide'}`}>
+            {textOn ? <>
+              <p>{q.q}</p>
+              {practice && q.ko && <p className="ko">{q.ko}</p>}
+            </> : '실전 모드에서는 질문을 듣기만 해요. 꼭 필요할 때만 텍스트를 보세요.'}
+          </div>
+        </section>
+
+        <section className="card answer">
+          <div className="answer-head">
+            <h3>내 답변</h3>
+            <div className="meta">
+              <span>경과 <b>{fmt(run.secs[run.i])}</b></span>
+              <span>단어 <b>{wc(answer)}</b></span>
+              <span>권장 <b>1:30–2:00</b></span>
+            </div>
+          </div>
+          {hasMic && (
+            <div className="row">
+              <button className={`mic ${listening ? 'on' : ''}`} onClick={toggleMic}>
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v7a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V22h2v-3.1A7 7 0 0 0 19 12z" /></svg>
+                {listening ? '듣는 중… 눌러서 멈춤' : '말로 답하기'}
+              </button>
+              <span className="muted small">말하면 아래에 영어로 받아 적어요.</span>
+            </div>
+          )}
+          {partial && <p className="partial">{partial}</p>}
+          <textarea value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder="영어로 답하세요. 말로 답하면 여기에 쌓이고, 직접 고칠 수도 있어요." />
+          {practice && TIPS[q.t] && <p className="tip">{TIPS[q.t]}</p>}
+          <div className="row between">
+            <button className={`btn ghost ${confirmEnd ? 'danger' : ''}`} onClick={() => (confirmEnd ? update({ step: 'result' }) : setConfirmEnd(true))}>
+              {confirmEnd ? '정말 종료할까요?' : '시험 종료'}
+            </button>
+            <button className="btn primary" onClick={next}>{run.i >= 7 && run.i >= run.qs.length - 1 ? '제출하기 →' : '다음 문항 →'}</button>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+function MockResult({ linkId, run, preview, update, onSaved, onClose }) {
+  const [scripts, setScripts] = useState({});
+  const [saveError, setSaveError] = useState('');
+  const [open, setOpen] = useState(null);
+  const answers = run.answers.slice(0, run.qs.length);
+  const g = roughGrade(answers);
+  const used = MOCK_SECONDS - run.left;
+
+  // 선생님이 써 둔 스크립트가 있는 문제는 결과에서 바로 비교할 수 있게
+  useEffect(() => {
+    api.get(`/api/spaces/${linkId}/export`).then((d) => {
+      const m = {};
+      d.questions.forEach((q) => { if (q.script.trim()) m[q.text.trim()] = q.script; });
+      setScripts(m);
+    }).catch(() => {});
+  }, [linkId]);
+
+  // 학생 응시는 한 번만 저장하고, 다음 시험에서 같은 문제가 덜 나오게 기억한다.
+  useEffect(() => {
+    if (run.saved) return;
+    try {
+      const prev = JSON.parse(localStorage.getItem(recentKey(linkId)) || '[]');
+      localStorage.setItem(recentKey(linkId), JSON.stringify([...run.qs.map((q) => q.q), ...prev].slice(0, 45)));
+    } catch { /* 무시 */ }
+    if (preview) { update({ saved: true }); return; }
+    api.post(`/api/spaces/${linkId}/mock/attempts`, {
+      level: run.level + (run.adj || 0), mode: run.mode, used, grade: g.grade,
+      items: run.qs.map((q, k) => ({ t: q.t, q: q.q, topic: q.topic, answer: run.answers[k], sec: run.secs[k] })),
+    }).then(() => { update({ saved: true }); onSaved(); }).catch((e) => setSaveError(e.message));
+  }, []);
+
+  return (
+    <div className="mock-result">
+      <div className="card result-head">
+        <div>
+          <p className="muted small">답변 길이로 본 참고 등급</p>
+          <div className="big-grade">{g.grade}</div>
+        </div>
+        <div className="result-stats">
+          <div><b>{answers.filter((a) => a.trim()).length}/{run.qs.length}</b><span>답한 문항</span></div>
+          <div><b>{g.total}</b><span>총 단어</span></div>
+          <div><b>{g.avg}</b><span>문항 평균 단어</span></div>
+          <div><b>{fmt(used)}</b><span>사용 시간</span></div>
+        </div>
+        <div className="scale">{GRADES.map((x) => <i key={x} className={x === g.grade ? 'hit' : ''}>{x}</i>)}</div>
+        <p className="muted small">실제 등급은 발음·문법·구성까지 보고 정해져요. 이 등급은 답변 분량만 본 참고용이에요.
+          {preview ? ' (강사 미리보기라 기록은 저장되지 않아요.)' : run.saved ? ' 응시 기록을 선생님께 보냈어요.' : ''}
+        </p>
+        {saveError && <p className="error small">기록 저장 실패: {saveError}</p>}
+        <div className="row">
+          <button className="btn primary" onClick={onClose}>{preview ? '닫기' : '모의고사 홈으로'}</button>
+        </div>
+      </div>
+
+      <h3 className="result-title">문항별 답변</h3>
+      <div className="result-list">
+        {run.qs.map((q, k) => {
+          const script = scripts[q.q.trim()];
+          return (
+            <div className="card result-item" key={k}>
+              <div className="ri-head">
+                <b>Q{k + 1}</b>
+                <span className="pill">{MOCK_TYPE_LABEL[q.t]}</span>
+                {q.topic && <span className="muted small">{q.topic}</span>}
+                <span className="muted small ri-meta">{wc(run.answers[k])}단어 · {fmt(run.secs[k])}</span>
+              </div>
+              <p className="ri-q">{q.q}</p>
+              {q.ko && <p className="ko">{q.ko}</p>}
+              <div className="ri-ans">{run.answers[k].trim() || <span className="muted">(답변 없음)</span>}</div>
+              {script && (
+                <>
+                  <button className="btn soft xs" onClick={() => setOpen(open === k ? null : k)}>{open === k ? '선생님 스크립트 접기' : '선생님 스크립트 보기'}</button>
+                  {open === k && <div className="ri-script">{script}</div>}
+                </>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function AttemptList({ attempts, isTeacher, studentName, onDelete }) {
+  const [open, setOpen] = useState(null);
+  if (!attempts) return null;
+  return (
+    <section className="card attempts">
+      <h3>{isTeacher ? `${studentName} 학생의 응시 기록` : '내 응시 기록'} <span className="count">{attempts.length}</span></h3>
+      {!attempts.length && <p className="muted small">아직 응시 기록이 없어요.</p>}
+      {attempts.map((a) => {
+        const answered = a.items.filter((it) => it.answer.trim()).length;
+        return (
+          <div className="attempt" key={a.id}>
+            <button className="attempt-row" onClick={() => setOpen(open === a.id ? null : a.id)}>
+              <span className="attempt-grade">{a.grade || '–'}</span>
+              <span className="grow">
+                <b>{dateText(a.created_at)}</b>
+                <span className="muted small"> · Lv.{a.level} · {a.mode === 'practice' ? '연습' : '실전'} · {answered}/{a.items.length}문항 · {fmt(a.used)}</span>
+              </span>
+              <span className="muted">{open === a.id ? '▴' : '▾'}</span>
+            </button>
+            {open === a.id && (
+              <div className="attempt-body">
+                {a.items.map((it, k) => (
+                  <div className="attempt-q" key={k}>
+                    <div className="ri-head"><b>Q{k + 1}</b><span className="pill">{MOCK_TYPE_LABEL[it.t] || it.t}</span><span className="muted small">{it.topic}</span><span className="muted small ri-meta">{wc(it.answer)}단어 · {fmt(it.sec)}</span></div>
+                    <p className="ri-q">{it.q}</p>
+                    <div className="ri-ans">{it.answer.trim() || <span className="muted">(답변 없음)</span>}</div>
+                  </div>
+                ))}
+                {isTeacher && <button className="btn ghost sm danger" onClick={() => onDelete(a.id)}>기록 삭제</button>}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </section>
+  );
+}

@@ -418,3 +418,6 @@ export function surveyTopic(optionId) {
 export function getTopicTemplate(key) {
   return PRESET_TOPICS.find((t) => t.key === key) || surveyTopic(key);
 }
+
+// 모의고사용: 기출이 있는 설문 항목 id 목록
+export const PAST_SURVEY_KEYS = Object.keys(SURVEY_BANK);

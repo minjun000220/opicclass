@@ -87,3 +87,31 @@ export function useSpeaker() {
 
   return { current, playing: current !== null, play: playQueue, stop };
 }
+
+// 문장 하나를 현재 속도/목소리 설정으로 읽는다. 끝나면 onEnd 호출.
+export function speakOnce(text, { onEnd, rate } = {}) {
+  if (!speechSupported) { onEnd?.(false); return () => {}; }
+  speechSynthesis.cancel();
+  let done = false;
+  const finish = (ok) => { if (!done) { done = true; onEnd?.(ok); } };
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = 'en-US';
+  u.rate = rate || settings.rate;
+  const voice = englishVoices().find((v) => v.voiceURI === settings.voiceURI) || englishVoices()[0];
+  if (voice) u.voice = voice;
+  u.onend = () => finish(true);
+  u.onerror = () => finish(false);
+  setTimeout(() => speechSynthesis.speak(u), 60);
+  return () => { speechSynthesis.cancel(); finish(false); };
+}
+
+// 브라우저 받아쓰기 (Chrome/Edge/Safari). 없으면 null.
+export function makeRecognizer() {
+  const SR = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
+  if (!SR) return null;
+  const r = new SR();
+  r.lang = 'en-US';
+  r.continuous = true;
+  r.interimResults = true;
+  return r;
+}

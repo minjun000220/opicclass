@@ -241,7 +241,7 @@ async function spaceSummary(db, link, user) {
       ${COUNT(`SELECT COUNT(*) FROM questions q WHERE q.topic_id = t.id AND trim(q.script) <> ''${v}`)} AS script_count
     FROM topics t WHERE t.link_id = ? ORDER BY t.sort, t.id`, link.id);
   if (!isTeacherOf(link, user)) topics = topics.filter((t) => t.question_count > 0);
-  return { link: { id: link.id, created_at: link.created_at }, teacher: publicUser(teacher), student: publicUser(student), topics };
+  return { link: { id: link.id, created_at: link.created_at, mock_enabled: !!Number(link.mock_enabled) }, teacher: publicUser(teacher), student: publicUser(student), topics };
 }
 
 routes.get('/spaces/:linkId', auth, async (req, res) => {
@@ -397,6 +397,54 @@ routes.put('/spaces/:linkId/survey', auth, async (req, res) => {
   if (data.length > 50000) throw new HttpError(400, '설문 데이터가 너무 큽니다.');
   await req.db.run(`INSERT INTO surveys (link_id, data, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
     ON CONFLICT(link_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`, link.id, data);
+  res.json({ ok: true });
+});
+
+// ---------- 모의고사 ----------
+// 문제는 클라이언트가 기출 은행(shared/bank.js)에서 뽑는다. 서버는 열림 여부와 응시 기록만 관리한다.
+routes.put('/spaces/:linkId/mock', auth, async (req, res) => {
+  const link = await getSpace(req.db, req.params.linkId, req.user);
+  requireTeacherOf(link, req.user);
+  await req.db.run('UPDATE links SET mock_enabled = ? WHERE id = ?', req.body.enabled ? 1 : 0, link.id);
+  res.json({ ok: true, mock_enabled: !!req.body.enabled });
+});
+
+routes.get('/spaces/:linkId/mock/attempts', auth, async (req, res) => {
+  const link = await getSpace(req.db, req.params.linkId, req.user);
+  const rows = await req.db.all('SELECT * FROM mock_attempts WHERE link_id = ? ORDER BY id DESC LIMIT 50', link.id);
+  res.json({ attempts: rows.map((r) => ({ id: r.id, created_at: r.created_at, ...JSON.parse(r.data) })) });
+});
+
+routes.post('/spaces/:linkId/mock/attempts', auth, async (req, res) => {
+  const link = await getSpace(req.db, req.params.linkId, req.user);
+  if (link.student_id !== req.user.id) throw new HttpError(403, '학생만 응시 기록을 저장할 수 있습니다.');
+  if (!Number(link.mock_enabled)) throw new HttpError(403, '선생님이 모의고사를 열어 주어야 응시할 수 있어요.');
+  const b = req.body || {};
+  const items = (Array.isArray(b.items) ? b.items : []).slice(0, 20).map((it) => ({
+    t: str(it?.t, 20),
+    q: str(it?.q, 2000),
+    topic: str(it?.topic, 100),
+    answer: str(it?.answer, 8000),
+    sec: Math.max(0, Math.min(3600, Number(it?.sec) || 0)),
+  }));
+  if (!items.length) throw new HttpError(400, '응시 내용이 비어 있습니다.');
+  const data = {
+    level: Math.max(1, Math.min(6, Number(b.level) || 3)),
+    mode: b.mode === 'practice' ? 'practice' : 'real',
+    used: Math.max(0, Math.min(7200, Number(b.used) || 0)),
+    grade: str(b.grade, 10),
+    items,
+  };
+  const row = await req.db.get('INSERT INTO mock_attempts (link_id, data) VALUES (?, ?) RETURNING id, created_at', link.id, JSON.stringify(data));
+  res.json({ id: row.id, created_at: row.created_at });
+});
+
+routes.delete('/mock/attempts/:id', auth, async (req, res) => {
+  const row = await req.db.get('SELECT * FROM mock_attempts WHERE id = ?', Number(req.params.id) || 0);
+  if (!row) throw new HttpError(404, '기록을 찾을 수 없습니다.');
+  const link = await getSpace(req.db, row.link_id, req.user);
+  requireTeacherOf(link, req.user);
+  await req.db.run('DELETE FROM mock_attempts WHERE id = ?', row.id);
   res.json({ ok: true });
 });
 

@@ -84,6 +84,7 @@ export default function TeacherHome() {
                     <h3>{l.other_name}</h3>
                     <span className="muted">@{l.other_username}</span>
                   </div>
+                  {!!Number(l.mock_enabled) && <span className="pill ok mock-on">모의고사 열림</span>}
                 </Link>
                 <div className="stats">
                   <div><b>{l.topic_count}</b><span>주제</span></div>
@@ -94,6 +95,7 @@ export default function TeacherHome() {
                 <div className="card-actions">
                   <Link className="btn soft sm" to={`/space/${l.id}`}>스크립트</Link>
                   <Link className="btn soft sm" to={`/space/${l.id}/survey`}>설문</Link>
+                  <Link className="btn soft sm" to={`/space/${l.id}/mock`}>모의고사</Link>
                   <button className="btn ghost sm danger" onClick={() => act(l.id, 'remove')}>연결 해제</button>
                 </div>
               </div>

@@ -63,6 +63,14 @@ CREATE TABLE IF NOT EXISTS surveys (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS mock_attempts (
+  id SERIAL PRIMARY KEY,
+  link_id INTEGER NOT NULL REFERENCES links(id) ON DELETE CASCADE,
+  data TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_mock_link ON mock_attempts(link_id);
+
 CREATE TABLE IF NOT EXISTS translations (
   source TEXT PRIMARY KEY,
   target TEXT NOT NULL,
@@ -76,9 +84,11 @@ CREATE INDEX IF NOT EXISTS idx_questions_topic ON questions(topic_id);
 
 // 기존 DB 에 나중에 추가된 컬럼
 // visible: 학생에게 공개 여부 (기존 문제는 공개 상태로 유지)
+// mock_enabled: 학생에게 모의고사 열어 주기 (기본 잠금)
 const MIGRATIONS = [
   "ALTER TABLE questions ADD COLUMN ko TEXT NOT NULL DEFAULT ''",
   'ALTER TABLE questions ADD COLUMN visible INTEGER NOT NULL DEFAULT 1',
+  'ALTER TABLE links ADD COLUMN mock_enabled INTEGER NOT NULL DEFAULT 0',
 ];
 
 // SQLite 는 SERIAL/TIMESTAMPTZ 대신 아래로 바꿔서 같은 스키마를 쓴다.
@@ -135,10 +145,10 @@ async function makeSqlite() {
   const raw = new DatabaseSync(path.join(DATA_DIR, 'opicclass.db'));
   raw.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
   raw.exec(SQLITE_SCHEMA);
-  const cols = new Set(raw.prepare('PRAGMA table_info(questions)').all().map((c) => c.name));
   for (const sql of MIGRATIONS) {
-    const col = sql.match(/ADD COLUMN (\w+)/)[1];
-    if (!cols.has(col)) raw.exec(sql);
+    const [, table, col] = sql.match(/ALTER TABLE (\w+) ADD COLUMN (\w+)/);
+    const cols = raw.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+    if (!cols.includes(col)) raw.exec(sql);
   }
   const q = {
     all: async (sql, ...p) => raw.prepare(sql).all(...p),
