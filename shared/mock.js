@@ -192,7 +192,7 @@ export function finishMock(ctx, level) {
   return qs.slice(0, MOCK_TOTAL - 7);
 }
 
-// 레벨 1~2 (12문항): 8~9 돌발/설문 묘사·루틴 → 10 롤플 질문하기 → 11 면접관에게 질문 → 12 묘사/루틴
+// 레벨 1~2 (12문항): 8~9 돌발/설문 묘사·루틴 → 10 롤플 질문하기 → 11 묘사/루틴 → 12 면접관에게 질문
 // 시작할 때 1~2 를 골랐으면 난이도를 올려도 12문항 형식은 그대로다.
 function finishBasic(ctx, used, pick, usedTopics, notUsed) {
   const qs = [];
@@ -205,14 +205,16 @@ function finishBasic(ctx, used, pick, usedTopics, notUsed) {
   const push = (q, t) => q && qs.push({ t, q: q.text, ko: q.ko, topic: q.topic });
   const asks = of('rp_ask');
   push(pick(asks.filter((q) => !ASK_AVA.test(q.text))), 'rp_ask');
-  push(pick(asks.filter((q) => ASK_AVA.test(q.text))), 'ask_ava');
+  const ava = pick(asks.filter((q) => ASK_AVA.test(q.text)));
   const rest = all.filter((t) => !usedTopics.includes(t.key));
   const last = rest.flatMap((t) => comboCandidates(t).D.concat(comboCandidates(t).R).map((q) => ({ ...q, topic: t.title })));
-  while (qs.length < 5) {
+  // 11번: 묘사/루틴, 12번(마지막): 면접관에게 질문하기
+  while (qs.length < (ava ? 4 : 5)) {
     const q = pick(last.length ? last : [...of('describe'), ...of('routine')]);
     if (!q) break;
     push(q, q.qtype);
   }
+  push(ava, 'ask_ava');
   return qs.slice(0, 5);
 }
 
