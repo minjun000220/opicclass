@@ -73,6 +73,20 @@ CREATE TABLE IF NOT EXISTS mock_attempts (
 );
 CREATE INDEX IF NOT EXISTS idx_mock_link ON mock_attempts(link_id);
 
+CREATE TABLE IF NOT EXISTS practice_logs (
+  id SERIAL PRIMARY KEY,
+  link_id INTEGER NOT NULL REFERENCES links(id) ON DELETE CASCADE,
+  question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+  mode TEXT NOT NULL DEFAULT 'hidden',
+  score INTEGER NOT NULL DEFAULT 0,
+  missed INTEGER NOT NULL DEFAULT 0,
+  unclear INTEGER NOT NULL DEFAULT 0,
+  total INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_practice_q ON practice_logs(question_id);
+CREATE INDEX IF NOT EXISTS idx_practice_link ON practice_logs(link_id);
+
 CREATE TABLE IF NOT EXISTS translations (
   source TEXT PRIMARY KEY,
   target TEXT NOT NULL,

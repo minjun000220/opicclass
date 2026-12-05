@@ -124,6 +124,7 @@ function newRun(linkId, survey, { level, mode }) {
     level, mode, qs, ctx, i: 0, step: 'exam', adj: 0, total: examLength(level),
     answers: Array(MOCK_TOTAL).fill(''), secs: Array(MOCK_TOTAL).fill(0), heard: Array(MOCK_TOTAL).fill(0), shown: Array(MOCK_TOTAL).fill(false),
     left: MOCK_SECONDS, saved: false,
+    showQ: mode === 'practice', showA: localStorage.getItem('oig.mock.showA') !== '0',
   };
 }
 
@@ -290,7 +291,12 @@ function ExamScreen({ run, update }) {
   const heard = run.heard[run.i];
   const canPlay = practice ? !speaking : heard === 0 && !speaking;
   const canReplay = !practice && heard === 1 && !speaking;
-  const textOn = practice || run.shown[run.i] || !speechSupported;
+  // 질문/답변 글자 표시는 시험 중 언제든 켜고 끌 수 있다. (음성이 안 나오는 브라우저는 질문을 항상 보여 줌)
+  const showQ = run.showQ ?? practice;
+  const showA = run.showA ?? true;
+  const textOn = showQ || run.shown[run.i] || !speechSupported;
+  const toggleQ = () => update((r) => ({ showQ: !(r.showQ ?? r.mode === 'practice'), shown: r.shown.map(() => false) }));
+  const toggleA = () => update((r) => { const v = !(r.showA ?? true); localStorage.setItem('oig.mock.showA', v ? '1' : '0'); return { showA: v }; });
   const answer = run.answers[run.i];
   const hasMic = !!(typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition));
 
@@ -303,6 +309,10 @@ function ExamScreen({ run, update }) {
           ))}
         </div>
         <div className={`clock ${run.left < 300 ? 'low' : ''}`}>남은 시간 <b>{fmt(run.left)}</b></div>
+      </div>
+      <div className="view-toggles">
+        <button className={`switch sm ${textOn ? 'on' : ''}`} role="switch" aria-checked={textOn} disabled={!speechSupported} onClick={toggleQ}><i /><span>질문 글자</span></button>
+        <button className={`switch sm ${showA ? 'on' : ''}`} role="switch" aria-checked={showA} onClick={toggleA}><i /><span>답변 글자</span></button>
       </div>
 
       <div className="exam-grid">
@@ -318,13 +328,12 @@ function ExamScreen({ run, update }) {
           <div className="row">
             <button className="btn primary" disabled={!canPlay} onClick={play}>{speaking ? '재생 중…' : practice && heard ? '▶ 다시 듣기' : '▶ 질문 듣기'}</button>
             {!practice && <button className="btn ghost" disabled={!canReplay} onClick={play}>다시 듣기 (1회)</button>}
-            {!textOn && <button className="btn ghost" onClick={() => update((r) => { const shown = [...r.shown]; shown[r.i] = true; return { shown }; })}>텍스트 보기</button>}
           </div>
           <div className={`qtext ${textOn ? '' : 'hide'}`}>
             {textOn ? <>
               <p>{q.q}</p>
               {practice && q.ko && <p className="ko">{q.ko}</p>}
-            </> : '실전 모드에서는 질문을 듣기만 해요. 꼭 필요할 때만 텍스트를 보세요.'}
+            </> : '질문 글자가 꺼져 있어요. 듣기만 하고 답해 보세요. (위의 "질문 글자"로 켤 수 있어요)'}
           </div>
         </section>
 
@@ -346,8 +355,16 @@ function ExamScreen({ run, update }) {
               <span className="muted small">말하면 아래에 영어로 받아 적어요.</span>
             </div>
           )}
-          {partial && <p className="partial">{partial}</p>}
-          <textarea value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder="영어로 답하세요. 말로 답하면 여기에 쌓이고, 직접 고칠 수도 있어요." />
+          {partial && showA && <p className="partial">{partial}</p>}
+          <div className={`answer-box ${showA ? '' : 'masked'}`}>
+            <textarea value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder={showA ? '영어로 답하세요. 말로 답하면 여기에 쌓이고, 직접 고칠 수도 있어요.' : ''} />
+            {!showA && (
+              <div className="answer-cover">
+                <b>답변 글자가 꺼져 있어요</b>
+                <span>{listening ? '듣고 있어요… ' : ''}지금까지 {wc(answer)}단어 · 위의 "답변 글자"로 켤 수 있어요</span>
+              </div>
+            )}
+          </div>
           {practice && TIPS[q.t] && <p className="tip">{TIPS[q.t]}</p>}
           <div className="row between">
             <button className={`btn ghost ${confirmEnd ? 'danger' : ''}`} onClick={() => (confirmEnd ? update({ step: 'result' }) : setConfirmEnd(true))}>

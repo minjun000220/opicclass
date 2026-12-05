@@ -403,6 +403,43 @@ routes.put('/spaces/:linkId/survey', auth, async (req, res) => {
   res.json({ ok: true });
 });
 
+// ---------- 암기 연습 ----------
+// 스크립트가 있는 문제 목록 + 문제별 연습 기록 요약 (학생은 공개된 문제만)
+routes.get('/spaces/:linkId/practice', auth, async (req, res) => {
+  const link = await getSpace(req.db, req.params.linkId, req.user);
+  const v = isTeacherOf(link, req.user) ? '' : ' AND q.visible = 1';
+  const [questions, stats] = await Promise.all([
+    req.db.all(`
+      SELECT q.id, q.topic_id, q.qtype, q.text, q.ko, q.script, q.visible, t.title AS topic_title
+      FROM questions q JOIN topics t ON t.id = q.topic_id
+      WHERE t.link_id = ? AND trim(q.script) <> ''${v}
+      ORDER BY t.sort, t.id, q.sort, q.id`, link.id),
+    req.db.all(`
+      SELECT question_id, ${COUNT('COUNT(*)')} AS tries, ${COUNT('MAX(score)')} AS best,
+        MAX(created_at) AS last_at
+      FROM practice_logs WHERE link_id = ? GROUP BY question_id`, link.id),
+  ]);
+  const last = await req.db.all(`
+    SELECT p.question_id, p.score, p.mode FROM practice_logs p
+    WHERE p.link_id = ? AND p.id = (SELECT MAX(x.id) FROM practice_logs x WHERE x.question_id = p.question_id AND x.link_id = p.link_id)`, link.id);
+  const lastBy = Object.fromEntries(last.map((r) => [r.question_id, r]));
+  const statBy = Object.fromEntries(stats.map((r) => [r.question_id, { ...r, last: lastBy[r.question_id]?.score ?? null, last_mode: lastBy[r.question_id]?.mode ?? null }]));
+  res.json({ questions: questions.map((q) => ({ ...q, stats: statBy[q.id] || null })) });
+});
+
+routes.post('/questions/:id/practice', auth, async (req, res) => {
+  const { q, link } = await getQuestion(req.db, req.params.id, req.user);
+  if (link.student_id !== req.user.id) throw new HttpError(403, '학생만 연습 기록을 저장할 수 있습니다.');
+  if (!Number(q.visible) || !q.script.trim()) throw new HttpError(400, '연습할 수 없는 문제입니다.');
+  const n = (v, max) => Math.max(0, Math.min(max, Math.round(Number(v) || 0)));
+  const mode = ['read', 'hint', 'hidden'].includes(req.body.mode) ? req.body.mode : 'hidden';
+  await req.db.run(
+    'INSERT INTO practice_logs (link_id, question_id, mode, score, missed, unclear, total) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    link.id, q.id, mode, n(req.body.score, 100), n(req.body.missed, 5000), n(req.body.unclear, 5000), n(req.body.total, 5000),
+  );
+  res.json({ ok: true });
+});
+
 // ---------- 모의고사 ----------
 // 문제는 클라이언트가 기출 은행(shared/bank.js)에서 뽑는다. 서버는 열림 여부와 응시 기록만 관리한다.
 routes.put('/spaces/:linkId/mock', auth, async (req, res) => {

@@ -1,0 +1,314 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { api } from '../lib/api.js';
+import { speakOnce, makeRecognizer } from '../lib/speech.js';
+import { splitParagraphs } from '../lib/text.js';
+import { compare, missingPhrases, hintWord } from '@shared/compare.js';
+import { TypeBadge } from './Badges.jsx';
+
+const MODES = [
+  { id: 'read', label: '보면서 말하기', hint: '스크립트를 보면서 소리 내어 읽어요. 발음 점검용' },
+  { id: 'hint', label: '첫 글자 힌트', hint: '단어의 첫 글자만 보고 떠올려요' },
+  { id: 'hidden', label: '안 보고 말하기', hint: '외운 대로 말해요. 실전 연습' },
+];
+const MODE_LABEL = { read: '보면서', hint: '힌트', hidden: '암기' };
+const hasSR = typeof window !== 'undefined' && !!(window.SpeechRecognition || window.webkitSpeechRecognition);
+const scoreClass = (s) => (s == null ? '' : s >= 90 ? 'great' : s >= 70 ? 'good' : 'low');
+
+export default function PracticeTab({ linkId, isTeacher, studentName }) {
+  const [list, setList] = useState(null);
+  const [sel, setSel] = useState(null);
+  const [error, setError] = useState('');
+
+  const load = () => api.get(`/api/spaces/${linkId}/practice`).then((d) => {
+    setList(d.questions);
+    setSel((cur) => cur ?? d.questions[0]?.id ?? null);
+  }).catch((e) => setError(e.message));
+  useEffect(() => { load(); }, [linkId]);
+
+  if (error) return <p className="error page">{error}</p>;
+  if (!list) return <div className="loading">불러오는 중…</div>;
+  if (!list.length) {
+    return (
+      <div className="practice-empty card">
+        <h3>아직 연습할 스크립트가 없어요</h3>
+        <p className="muted">{isTeacher ? '스크립트 탭에서 문제에 스크립트를 쓰고 학생에게 공개(체크)하면 여기에 나와요.' : '선생님이 스크립트를 써 주시면 여기서 외우고 말하기 연습을 할 수 있어요.'}</p>
+      </div>
+    );
+  }
+
+  const q = list.find((x) => x.id === sel) || list[0];
+  const groups = [];
+  list.forEach((x) => {
+    const g = groups[groups.length - 1];
+    if (g && g.title === x.topic_title) g.items.push(x);
+    else groups.push({ title: x.topic_title, items: [x] });
+  });
+  const practiced = list.filter((x) => x.stats);
+  const avgBest = practiced.length ? Math.round(practiced.reduce((n, x) => n + x.stats.best, 0) / practiced.length) : null;
+
+  return (
+    <div className="practice">
+      <aside className="practice-list">
+        <div className="practice-summary">
+          <div><b>{practiced.length}</b>/{list.length}<span>연습한 문제</span></div>
+          <div><b>{avgBest ?? '–'}</b>{avgBest != null && '%'}<span>평균 최고점</span></div>
+        </div>
+        {isTeacher && <p className="muted small pl-note">{studentName} 학생의 연습 기록이에요. 선생님이 연습해도 기록은 남지 않아요.</p>}
+        {groups.map((g) => (
+          <div key={g.title} className="pl-group">
+            <h4>{g.title}</h4>
+            {g.items.map((x) => (
+              <button key={x.id} className={`pl-item ${x.id === q.id ? 'on' : ''}`} onClick={() => setSel(x.id)}>
+                <TypeBadge type={x.qtype} />
+                <span className="pl-text">{x.ko || x.text}</span>
+                <span className={`pl-score ${scoreClass(x.stats?.best)}`} title={x.stats ? `최고 ${x.stats.best}% · 최근 ${x.stats.last}% · ${x.stats.tries}회` : '연습 전'}>
+                  {x.stats ? `${x.stats.best}%` : '–'}
+                </span>
+              </button>
+            ))}
+          </div>
+        ))}
+      </aside>
+      <Practice key={q.id} q={q} isTeacher={isTeacher} onSaved={load} />
+    </div>
+  );
+}
+
+function Practice({ q, isTeacher, onSaved }) {
+  const sentences = useMemo(() => splitParagraphs(q.script).flat(), [q.script]);
+  const [mode, setMode] = useState('hidden');
+  const [scope, setScope] = useState(null); // null = 전체, 숫자 = 그 문장만
+  const [listening, setListening] = useState(false);
+  const [interim, setInterim] = useState('');
+  const [heard, setHeard] = useState('');
+  const [result, setResult] = useState(null);
+  const [typing, setTyping] = useState(!hasSR);
+  const [typed, setTyped] = useState('');
+  const [peek, setPeek] = useState(false);
+  const [msg, setMsg] = useState('');
+  const recRef = useRef(null);
+  const wantRef = useRef(false);
+  const finalRef = useRef('');
+  const interimRef = useRef('');
+  const stopSpeak = useRef(() => {});
+
+  const target = scope == null ? sentences.join(' ') : sentences[scope];
+  useEffect(() => () => { wantRef.current = false; recRef.current?.abort?.(); stopSpeak.current(); }, []);
+  useEffect(() => { setResult(null); setHeard(''); setTyped(''); setMsg(''); }, [scope, mode]);
+
+  const say = (text, rate) => { stopSpeak.current(); stopSpeak.current = speakOnce(text, { rate }); };
+
+  const evaluate = (text) => {
+    const r = compare(target, text);
+    setHeard(text);
+    setResult(r);
+    if (!text.trim()) { setMsg('말한 내용이 인식되지 않았어요. 마이크 가까이에서 또박또박 다시 말해 보세요.'); return; }
+    setMsg('');
+    if (!isTeacher && scope == null) {
+      api.post(`/api/questions/${q.id}/practice`, { mode, score: r.score, missed: r.missed, unclear: r.unclear, total: r.total })
+        .then(onSaved).catch(() => {});
+    }
+  };
+
+  const listenOnce = () => {
+    const rec = makeRecognizer();
+    recRef.current = rec;
+    rec.onresult = (e) => {
+      let tmp = '';
+      for (let k = e.resultIndex; k < e.results.length; k++) {
+        const res = e.results[k];
+        if (res.isFinal) finalRef.current = `${finalRef.current} ${res[0].transcript}`.trim();
+        else tmp += res[0].transcript;
+      }
+      interimRef.current = tmp;
+      setInterim(`${finalRef.current} ${tmp}`.trim());
+    };
+    rec.onerror = (e) => {
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+        wantRef.current = false;
+        setMsg('마이크 권한이 꺼져 있어요. 브라우저 설정에서 이 사이트의 마이크를 허용하거나, 타이핑으로 확인해 주세요.');
+      }
+    };
+    // 말을 잠깐 멈추면 인식이 끝나 버리는 브라우저가 있어서, 멈춤 버튼을 누를 때까지 다시 켠다.
+    rec.onend = () => {
+      if (wantRef.current) {
+        if (interimRef.current) { finalRef.current = `${finalRef.current} ${interimRef.current}`.trim(); interimRef.current = ''; }
+        try { listenOnce(); } catch { wantRef.current = false; }
+        return;
+      }
+      setListening(false);
+      const text = `${finalRef.current} ${interimRef.current}`.trim();
+      interimRef.current = '';
+      setInterim('');
+      evaluate(text);
+    };
+    rec.start();
+  };
+
+  const start = () => {
+    stopSpeak.current();
+    finalRef.current = '';
+    interimRef.current = '';
+    setInterim('');
+    setResult(null);
+    setMsg('');
+    wantRef.current = true;
+    setListening(true);
+    try { listenOnce(); } catch { wantRef.current = false; setListening(false); setMsg('음성 인식을 시작하지 못했어요. 타이핑으로 확인해 주세요.'); }
+  };
+  const stop = () => { wantRef.current = false; recRef.current?.stop(); };
+
+  // 문장별 점수 (전체 연습 결과에서)
+  const perSentence = useMemo(() => {
+    if (!result || scope != null) return null;
+    let pos = 0;
+    return sentences.map((s, idx) => {
+      const n = s.split(/\s+/).filter(Boolean).length;
+      const ws = result.words.slice(pos, pos + n);
+      pos += n;
+      const ok = ws.filter((w) => w.state === 'ok').length;
+      return { idx, text: s, score: n ? Math.round((ok / n) * 100) : 100, bad: ws.filter((w) => w.state !== 'ok').length };
+    });
+  }, [result, scope, sentences]);
+
+  const unclearWords = result ? result.words.filter((w) => w.state === 'unclear') : [];
+  const phrases = result ? missingPhrases(result.words) : [];
+  const showText = mode === 'read' || peek || result;
+
+  return (
+    <section className="practice-main">
+      <div className="card pq">
+        <div className="pq-head">
+          <TypeBadge type={q.qtype} />
+          <span className="muted small">{q.topic_title}</span>
+          <button className="btn soft xs" onClick={() => say(q.text)}>🔊 문제 듣기</button>
+        </div>
+        <p className="pq-text">{q.text}</p>
+        {q.ko && <p className="ko">{q.ko}</p>}
+      </div>
+
+      <div className="card pr">
+        <div className="pr-controls">
+          <div className="seg mini">
+            {MODES.map((m) => <button key={m.id} className={mode === m.id ? 'on' : ''} onClick={() => setMode(m.id)} title={m.hint}>{m.label}</button>)}
+          </div>
+          <div className="pr-scope">
+            <select value={scope ?? ''} onChange={(e) => setScope(e.target.value === '' ? null : Number(e.target.value))}>
+              <option value="">전체 스크립트 ({sentences.length}문장)</option>
+              {sentences.map((s, i) => <option key={i} value={i}>{i + 1}번 문장 · {s.slice(0, 40)}{s.length > 40 ? '…' : ''}</option>)}
+            </select>
+            {scope != null && (
+              <>
+                <button className="btn ghost xs" disabled={scope === 0} onClick={() => setScope(scope - 1)}>‹ 이전</button>
+                <button className="btn ghost xs" disabled={scope === sentences.length - 1} onClick={() => setScope(scope + 1)}>다음 ›</button>
+              </>
+            )}
+          </div>
+        </div>
+        <p className="muted small">{MODES.find((m) => m.id === mode).hint}{scope != null && ' · 한 문장 연습은 기록에 남지 않아요.'}</p>
+
+        <div className={`pr-script ${showText ? '' : 'covered'}`}>
+          {result ? (
+            <p className="marked">
+              {result.words.map((w, i) => (
+                <span key={i}><span className={`w ${w.state}`} title={w.state === 'unclear' ? `"${w.heard.join(' ')}"(으)로 들렸어요` : w.state === 'missing' ? '빠뜨린 단어' : ''}>{w.text}</span>{' '}</span>
+              ))}
+            </p>
+          ) : showText ? (
+            <p>{mode === 'hint' && !peek ? target.split(/\s+/).map(hintWord).join(' ') : target}</p>
+          ) : mode === 'hint' ? (
+            <p className="hint">{target.split(/\s+/).map(hintWord).join(' ')}</p>
+          ) : (
+            <div className="cover-msg">
+              <span>🙈 스크립트가 가려져 있어요</span>
+              <button className="btn ghost xs" onPointerDown={() => setPeek(true)} onPointerUp={() => setPeek(false)} onPointerLeave={() => setPeek(false)}>누르고 있는 동안 보기</button>
+            </div>
+          )}
+        </div>
+        {mode === 'hint' && !result && (
+          <button className="btn ghost xs" onPointerDown={() => setPeek(true)} onPointerUp={() => setPeek(false)} onPointerLeave={() => setPeek(false)}>누르고 있는 동안 전체 보기</button>
+        )}
+
+        <div className="pr-actions">
+          {!typing && hasSR && (
+            <button className={`mic big ${listening ? 'on' : ''}`} onClick={listening ? stop : start}>
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v7a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V22h2v-3.1A7 7 0 0 0 19 12z" /></svg>
+              {listening ? '다 말했어요 · 확인하기' : result ? '다시 말하기' : '말하기 시작'}
+            </button>
+          )}
+          <button className="btn soft sm" onClick={() => say(target, 0.9)}>🔊 모범 발음 듣기</button>
+          {hasSR && <button className="btn ghost sm" onClick={() => setTyping(!typing)}>{typing ? '🎤 말로 확인' : '⌨️ 타이핑으로 확인'}</button>}
+        </div>
+        {listening && <p className="live">{interim || '듣고 있어요… 외운 대로 말해 보세요.'}</p>}
+        {typing && (
+          <div className="pr-typing">
+            {!hasSR && <p className="muted small">이 브라우저는 음성 인식을 지원하지 않아요. 외운 내용을 타이핑해서 빠진 곳을 확인하세요. (Chrome·Edge·Safari에서는 말로 확인할 수 있어요)</p>}
+            <textarea rows={5} value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="외운 스크립트를 적어 보세요." />
+            <button className="btn primary sm" disabled={!typed.trim()} onClick={() => evaluate(typed)}>확인하기</button>
+          </div>
+        )}
+        {msg && <p className="error small">{msg}</p>}
+      </div>
+
+      {result && heard.trim() && (
+        <div className="card pres">
+          <div className="pres-top">
+            <div className={`pres-score ${scoreClass(result.score)}`}>{result.score}<small>%</small></div>
+            <div className="pres-stats">
+              <div><b>{result.ok}</b><span>맞게 말함</span></div>
+              <div className="m"><b>{result.missed}</b><span>빠진 단어</span></div>
+              <div className="u"><b>{result.unclear}</b><span>다르게 들림</span></div>
+              <div><b>{result.extra}</b><span>추가로 말함</span></div>
+            </div>
+          </div>
+          <p className="muted small legend"><span className="w ok">맞음</span> <span className="w missing">빠짐</span> <span className="w unclear">다르게 들림 → 발음 확인</span></p>
+
+          {unclearWords.length > 0 && (
+            <div className="pres-sec">
+              <h4>발음 확인이 필요한 단어</h4>
+              <p className="muted small">스크립트와 다른 단어로 인식됐어요. 들어 보고 다시 말해 보세요.</p>
+              <div className="pron-list">
+                {unclearWords.map((w, i) => (
+                  <button key={i} className="pron" onClick={() => say(w.text.replace(/[^A-Za-z0-9'’ -]/g, ''), 0.8)}>
+                    <b>{w.text.replace(/[^A-Za-z0-9'’-]/g, '')}</b><span>→ "{w.heard.join(' ')}"로 들림</span><i>🔊</i>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {phrases.length > 0 && (
+            <div className="pres-sec">
+              <h4>빠뜨린 부분</h4>
+              <div className="miss-list">
+                {phrases.map((p, i) => <button key={i} className="miss" onClick={() => say(p, 0.9)}>{p} <i>🔊</i></button>)}
+              </div>
+            </div>
+          )}
+
+          {perSentence && perSentence.some((s) => s.bad) && (
+            <div className="pres-sec">
+              <h4>문장별 결과</h4>
+              <div className="sent-list">
+                {perSentence.map((s) => (
+                  <div key={s.idx} className={`sent ${s.bad ? '' : 'clean'}`}>
+                    <span className={`sent-score ${scoreClass(s.score)}`}>{s.score}%</span>
+                    <span className="sent-text">{s.text}</span>
+                    {s.bad > 0 && <button className="btn soft xs" onClick={() => setScope(s.idx)}>이 문장 연습</button>}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <details className="heard">
+            <summary>인식된 내 말 보기</summary>
+            <p>{heard}</p>
+          </details>
+          {result.score === 100 && <p className="success">완벽해요! 빠진 단어 없이 모두 말했어요. 🎉</p>}
+          <p className="muted small">음성 인식으로 확인하는 방식이라, 주변이 시끄럽거나 너무 빠르게 말하면 맞게 말해도 다르게 들릴 수 있어요.</p>
+        </div>
+      )}
+    </section>
+  );
+}
