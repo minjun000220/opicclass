@@ -457,7 +457,7 @@ label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-w
 .mock-adjust { max-width: 640px; margin: 40px auto; text-align: center; display: flex; flex-direction: column; gap: 12px; align-items: center; }
 
 .exam-top { display: flex; align-items: center; gap: 16px; }
-.strip { flex: 1; display: grid; grid-template-columns: repeat(15, 1fr); gap: 4px; }
+.strip { flex: 1; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; }
 .strip i { height: 8px; border-radius: 3px; background: var(--line); }
 .strip i.done { background: #91a7ff; }
 .strip i.now { background: var(--accent); }

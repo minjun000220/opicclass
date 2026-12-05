@@ -5,6 +5,9 @@ import { PRESET_TOPICS, PAST_SURVEY_KEYS, getTopicTemplate } from './bank.js';
 import { MULTI_PART_IDS } from './survey.js';
 
 export const MOCK_TOTAL = 15;
+// 실제 OPIc: Self Assessment 1~2 를 고르면 12문항이고, 과거 경험·비교·이슈·롤플 문제 해결은 나오지 않는다.
+export const isBasic = (level) => level <= 2;
+export const examLength = (level) => (isBasic(level) ? 12 : 15);
 export const MOCK_SECONDS = 40 * 60;
 
 export const MOCK_TYPE_LABEL = {
@@ -64,6 +67,18 @@ function combo(t, level, pick) {
   return [first, second, third].filter(Boolean).map((q) => ({ t: q.qtype, q: q.text, ko: q.ko, topic: t.title }));
 }
 
+// 레벨 1~2: 한 주제에서 2문제 (묘사 → 루틴, 루틴이 없으면 묘사 하나 더)
+function canBasic(t, used) {
+  const c = comboCandidates(t);
+  const d = c.D.filter((q) => !used.has(q.text)).length;
+  const r = c.R.filter((q) => !used.has(q.text)).length;
+  return d >= 1 && (r >= 1 || d >= 2);
+}
+function basicCombo(t, pick) {
+  const c = comboCandidates(t);
+  return [pick(c.D), pick(c.R) || pick(c.D)].filter(Boolean).map((q) => ({ t: q.qtype, q: q.text, ko: q.ko, topic: t.title }));
+}
+
 function rpSets(t) {
   const sets = [];
   t.qs.forEach((q, i) => {
@@ -95,6 +110,17 @@ export function startMock({ survey, level, recent = [] }) {
 
   const qs = [{ t: 'intro', q: "Let's start the interview now. Tell me a little bit about yourself.", ko: '자기소개', topic: '' }];
   const usedTopics = [];
+  if (isBasic(level)) {
+    // 2~7번: 주제 3개 × 2문제. 설문 주제가 모자라면 돌발 주제로 채운다.
+    for (const k of [...order, ...shuffle(UNEXPECTED_KEYS)]) {
+      if (usedTopics.length === 3) break;
+      const t = topic(k);
+      if (!t || !canBasic(t, used)) continue;
+      qs.push(...basicCombo(t, pick));
+      usedTopics.push(k);
+    }
+    return { qs, ctx: { pool: order, usedTopics, usedTexts: [...used], recent, fallback, basic: true } };
+  }
   for (const k of order) {
     if (usedTopics.length === 2) break;
     const t = topic(k);
@@ -112,6 +138,7 @@ export function finishMock(ctx, level) {
   const usedTopics = [...ctx.usedTopics];
   const qs = [];
   const notUsed = (keys) => shuffle(keys.filter((k) => !usedTopics.includes(k)));
+  if (ctx.basic) return finishBasic(ctx, used, pick, usedTopics, notUsed);
 
   // 8~10: 돌발 주제(레벨 3 이상은 주로 돌발) 또는 남은 설문 주제
   const preferUnexpected = level >= 3 ? Math.random() < 0.75 : Math.random() < 0.35;
@@ -163,6 +190,30 @@ export function finishMock(ctx, level) {
     push(q, q.qtype);
   }
   return qs.slice(0, MOCK_TOTAL - 7);
+}
+
+// 레벨 1~2 (12문항): 8~9 돌발/설문 묘사·루틴 → 10 롤플 질문하기 → 11 면접관에게 질문 → 12 묘사/루틴
+// 시작할 때 1~2 를 골랐으면 난이도를 올려도 12문항 형식은 그대로다.
+function finishBasic(ctx, used, pick, usedTopics, notUsed) {
+  const qs = [];
+  for (const k of [...notUsed(UNEXPECTED_KEYS), ...notUsed(ctx.pool)]) {
+    const t = topic(k);
+    if (t && canBasic(t, used)) { qs.push(...basicCombo(t, pick)); usedTopics.push(k); break; }
+  }
+  const all = [...new Set([...ctx.pool, ...UNEXPECTED_KEYS])].map(topic).filter(Boolean);
+  const of = (type) => all.flatMap((t) => t.qs.filter((q) => q.qtype === type && !DEPENDENT.test(q.text)).map((q) => ({ ...q, topic: t.title })));
+  const push = (q, t) => q && qs.push({ t, q: q.text, ko: q.ko, topic: q.topic });
+  const asks = of('rp_ask');
+  push(pick(asks.filter((q) => !ASK_AVA.test(q.text))), 'rp_ask');
+  push(pick(asks.filter((q) => ASK_AVA.test(q.text))), 'ask_ava');
+  const rest = all.filter((t) => !usedTopics.includes(t.key));
+  const last = rest.flatMap((t) => comboCandidates(t).D.concat(comboCandidates(t).R).map((q) => ({ ...q, topic: t.title })));
+  while (qs.length < 5) {
+    const q = pick(last.length ? last : [...of('describe'), ...of('routine')]);
+    if (!q) break;
+    push(q, q.qtype);
+  }
+  return qs.slice(0, 5);
 }
 
 // 답변 길이로 보는 간이 등급 (참고용)

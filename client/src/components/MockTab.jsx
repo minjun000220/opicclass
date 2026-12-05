@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api.js';
 import { speakOnce, makeRecognizer, speechSupported } from '../lib/speech.js';
-import { startMock, finishMock, roughGrade, MOCK_TOTAL, MOCK_SECONDS, MOCK_TYPE_LABEL, GRADES } from '@shared/mock.js';
+import { startMock, finishMock, roughGrade, examLength, MOCK_TOTAL, MOCK_SECONDS, MOCK_TYPE_LABEL, GRADES } from '@shared/mock.js';
 import { SELF_ASSESSMENT, MULTI_PART_IDS, findOption } from '@shared/survey.js';
 import { hasPastQuestions } from '@shared/bank.js';
 
@@ -121,7 +121,7 @@ function newRun(linkId, survey, { level, mode }) {
   try { recent = JSON.parse(localStorage.getItem(recentKey(linkId)) || '[]'); } catch { /* 없음 */ }
   const { qs, ctx } = startMock({ survey, level, recent });
   return {
-    level, mode, qs, ctx, i: 0, step: 'exam', adj: 0,
+    level, mode, qs, ctx, i: 0, step: 'exam', adj: 0, total: examLength(level),
     answers: Array(MOCK_TOTAL).fill(''), secs: Array(MOCK_TOTAL).fill(0), heard: Array(MOCK_TOTAL).fill(0), shown: Array(MOCK_TOTAL).fill(false),
     left: MOCK_SECONDS, saved: false,
   };
@@ -135,14 +135,18 @@ function StartCard({ survey, pastTopics, isTeacher, onStart }) {
       <div className="mock-hero">
         <div>
           <h2>OPIc 모의고사</h2>
-          <p className="muted">자기소개 → 설문 주제 → 돌발 → 롤플레이 → 비교·이슈까지 15문항, 40분. 문제는 선생님이 정리한 기출에서 매번 다르게 나와요.</p>
+          <p className="muted">
+            {level <= 2
+              ? '난이도 1~2는 실제 시험처럼 12문항이에요. 묘사·루틴·질문하기만 나오고 경험·비교·이슈 문제는 없어요.'
+              : '자기소개 → 설문 주제 → 돌발 → 롤플레이 → 비교·이슈까지 15문항이에요.'}
+            {' '}제한 시간 40분, 문제는 선생님이 정리한 기출에서 매번 다르게 나와요.
+          </p>
         </div>
         <ol className="mock-flow">
-          <li><b>1</b>자기소개</li>
-          <li><b>2–7</b>설문 주제</li>
-          <li><b>8–10</b>돌발</li>
-          <li><b>11–13</b>롤플레이</li>
-          <li><b>14–15</b>{level >= 5 ? '비교·이슈' : '질문·비교'}</li>
+          {(level <= 2
+            ? [['1', '자기소개'], ['2–7', '설문 묘사·루틴'], ['8–9', '돌발 묘사·루틴'], ['10–11', '질문하기'], ['12', '묘사·루틴']]
+            : [['1', '자기소개'], ['2–7', '설문 주제'], ['8–10', '돌발'], ['11–13', '롤플레이'], ['14–15', level >= 5 ? '비교·이슈' : '질문·비교']]
+          ).map(([n, t]) => <li key={n}><b>{n}</b>{t}</li>)}
         </ol>
       </div>
 
@@ -221,7 +225,7 @@ function ExamScreen({ run, update }) {
   const [confirmEnd, setConfirmEnd] = useState(false);
   const recRef = useRef(null);
   const stopSpeak = useRef(() => {});
-  const total = run.qs.length < MOCK_TOTAL && run.i < 7 ? MOCK_TOTAL : run.qs.length;
+  const total = run.i < 7 ? run.total || MOCK_TOTAL : run.qs.length;
 
   // 타이머: 전체 남은 시간 + 문항별 경과
   useEffect(() => {
@@ -294,7 +298,7 @@ function ExamScreen({ run, update }) {
     <div className="exam">
       <div className="exam-top">
         <div className="strip">
-          {Array.from({ length: MOCK_TOTAL }, (_, k) => (
+          {Array.from({ length: total }, (_, k) => (
             <i key={k} className={`${k < run.i ? 'done' : k === run.i ? 'now' : ''} ${k === 7 ? 'sep' : ''}`} title={`Q${k + 1}`} />
           ))}
         </div>
