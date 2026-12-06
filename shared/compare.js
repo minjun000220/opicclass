@@ -44,6 +44,35 @@ function units(token) {
 }
 const key = (u) => EQ.get(u) || u;
 
+// ---------- 한국어 이름 (지명·음식·명절 등) ----------
+// 영어 음성 인식은 로마자로 쓴 한국어 이름을 제대로 받아 적지 못한다 (Seoul → soul, tteokbokki → talk bogey).
+// 그래서 이런 단어는 채점에서 빼고, 그 자리에서 인식된 엉뚱한 단어도 "추가로 말함"으로 치지 않는다.
+const KO_WORDS = new Set(`
+seoul busan pusan incheon daegu daejeon gwangju ulsan suwon sejong jeju jejudo gyeonggi gyeonggido gangwon gangwondo
+chungcheong jeolla gyeongsang gangneung sokcho gyeongju jeonju yeosu tongyeong pohang andong chuncheon pyeongchang ilsan bundang pangyo
+gangnam gangbuk hongdae sinchon sincheon myeongdong insadong itaewon jongno dongdaemun namdaemun yeouido jamsil seongsu euljiro mapo
+hapjeong yeonnam hannam apgujeong sinsa garosu cheonggyecheon gwanghwamun gyeongbokgung changdeokgung deoksugung changgyeonggung
+namsan bukhansan seoraksan hallasan jirisan gwanaksan dobongsan inwangsan bukchon hanok hangang han
+kimchi gimchi bibimbap bulgogi galbi kalbi samgyeopsal tteokbokki ddeokbokki tteok gimbap kimbap japchae jjajangmyeon jajangmyeon jjamppong
+naengmyeon ramyeon ramyun mandu sundubu kimchijjigae doenjang doenjangjjigae jjigae samgyetang galbitang seolleongtang gukbap haejangguk
+makgeolli soju chimaek hotteok bungeoppang sundae odeng eomuk banchan gochujang
+cheongdam samcheong ikseon mangwon yongsan seochon
+chuseok seollal hanbok hangul hangeul taekwondo pansori noraebang norae jjimjilbang pcbang
+oppa unni eonni hyung noona nuna ajumma ajeossi sunbae hoobae hubae
+kakao kakaotalk naver coupang baemin toss
+`.trim().split(/\s+/));
+const KO_SUFFIX = /(gung|dong|san|sa|cheon|myeon|bap|guk|tang|jjigae|gogi|ri|gu|ro|gil|do|si|eup)$/;
+const KO_MARK = /(eo|eu|ae|oe|ui|yeo|yeon|jj|kk|tt|pp|ss|gy|ch)/;
+
+export function isKoreanWord(token) {
+  if (/[가-힣]/.test(token)) return true;
+  const w = token.toLowerCase().replace(/[’']s$/, '').replace(/[^a-z-]/g, '');
+  if (!w) return false;
+  if (w.split('-').some((x) => KO_WORDS.has(x))) return true;
+  // 문장 중간의 대문자 로마자 이름 + 한국어 지명 꼬리(-gung, -san, -dong …)
+  return /^[A-Z]/.test(token.replace(/^[^A-Za-z]+/, '')) && KO_SUFFIX.test(w) && KO_MARK.test(w) && w.length >= 5;
+}
+
 // 표시용 토큰 목록과, 토큰마다의 비교 단위
 export function tokenize(text) {
   const tokens = (text || '').split(/\s+/).filter(Boolean);
@@ -55,6 +84,7 @@ export function tokenize(text) {
 export function compare(script, heard) {
   const A = tokenize(script);
   const B = tokenize(heard);
+  const koTok = A.tokens.map(isKoreanWord);
   const a = A.flat, b = B.flat;
   const n = a.length, m = b.length;
   // LCS
@@ -74,15 +104,31 @@ export function compare(script, heard) {
 
   // 맞은 단어 사이의 빠짐/추가를 짝지어 "다르게 들림"으로 본다.
   const unitState = Array(n).fill('ok');
+  a.forEach((x, idx) => { if (koTok[x.ti]) unitState[idx] = 'korean'; });
   const heardFor = Array(n).fill(null);
   const extras = [];
   let k = 0;
   while (k < ops.length) {
     if (ops[k].op === 'ok') { k++; continue; }
-    const miss = [], ext = [];
+    let miss = [], ext = [];
     while (k < ops.length && ops[k].op !== 'ok') {
       if (ops[k].op === 'missing') miss.push(ops[k].i); else ext.push(ops[k].j);
       k++;
+    }
+    // 이어 붙이면 같은 단어 (kimchi ↔ kim chi, everyday ↔ every day)
+    miss = miss.filter((mi) => {
+      for (let x = 0; x < ext.length - 1; x++) {
+        for (let y = x + 2; y <= Math.min(ext.length, x + 3); y++) {
+          if (ext.slice(x, y).map((e) => b[e].u).join('') === a[mi].u) { ext.splice(x, y - x); return false; }
+        }
+      }
+      return true;
+    });
+    // 한국어 이름 자리에서 인식된 말은 그 이름을 말하려던 것으로 본다 (이름 하나당 최대 3단어).
+    const koMiss = miss.filter((mi) => unitState[mi] === 'korean');
+    if (koMiss.length) {
+      koMiss.forEach((mi) => { const got = ext.splice(0, 3); if (got.length) heardFor[mi] = got.map((e) => b[e].raw).join(' '); });
+      miss = miss.filter((mi) => unitState[mi] !== 'korean');
     }
     const pairs = Math.min(miss.length, ext.length);
     for (let p = 0; p < miss.length; p++) {
@@ -93,24 +139,26 @@ export function compare(script, heard) {
   }
 
   // 표시용 토큰 상태 (토큰 안의 단위 중 가장 나쁜 상태)
-  const rank = { ok: 0, unclear: 1, missing: 2 };
-  const words = A.tokens.map((t) => ({ text: t, state: 'ok', heard: [] }));
+  const rank = { ok: 0, korean: 0, unclear: 1, missing: 2 };
+  const words = A.tokens.map((t, ti) => ({ text: t, state: koTok[ti] ? 'korean' : 'ok', heard: [] }));
   a.forEach((x, idx) => {
     const w = words[x.ti];
     if (rank[unitState[idx]] > rank[w.state]) w.state = unitState[idx];
     if (heardFor[idx]) w.heard.push(heardFor[idx]);
   });
 
+  const scored = unitState.filter((s) => s !== 'korean').length;
   const okCount = unitState.filter((s) => s === 'ok').length;
   return {
     words,
-    total: n,
+    total: scored,
     ok: okCount,
+    korean: words.filter((w) => w.state === 'korean').length,
     missed: unitState.filter((s) => s === 'missing').length,
     unclear: unitState.filter((s) => s === 'unclear').length,
     extra: extras.length,
     extras,
-    score: n ? Math.round((okCount / n) * 100) : 0,
+    score: scored ? Math.round((okCount / scored) * 100) : 100,
   };
 }
 
@@ -119,7 +167,7 @@ export function missingPhrases(words) {
   const out = [];
   let cur = [];
   words.forEach((w) => {
-    if (w.state === 'missing') cur.push(w.text);
+    if (w.state === 'missing' || (w.state === 'korean' && cur.length)) cur.push(w.text);
     else if (cur.length) { out.push(cur.join(' ')); cur = []; }
   });
   if (cur.length) out.push(cur.join(' '));

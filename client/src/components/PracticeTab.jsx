@@ -168,8 +168,9 @@ function Practice({ q, isTeacher, onSaved }) {
       const n = s.split(/\s+/).filter(Boolean).length;
       const ws = result.words.slice(pos, pos + n);
       pos += n;
-      const ok = ws.filter((w) => w.state === 'ok').length;
-      return { idx, text: s, score: n ? Math.round((ok / n) * 100) : 100, bad: ws.filter((w) => w.state !== 'ok').length };
+      const scored = ws.filter((w) => w.state !== 'korean');
+      const ok = scored.filter((w) => w.state === 'ok').length;
+      return { idx, text: s, score: scored.length ? Math.round((ok / scored.length) * 100) : 100, bad: scored.length - ok };
     });
   }, [result, scope, sentences]);
 
@@ -227,7 +228,7 @@ function Practice({ q, isTeacher, onSaved }) {
               {markedLines.map((ws, li) => (
                 <p key={li}>
                   {ws.map((w, i) => (
-                    <span key={i}><span className={`w ${w.state}`} title={w.state === 'unclear' ? `"${w.heard.join(' ')}"(으)로 들렸어요` : w.state === 'missing' ? '빠뜨린 단어' : ''}>{w.text}</span>{' '}</span>
+                    <span key={i}><span className={`w ${w.state}`} title={w.state === 'unclear' ? `"${w.heard.join(' ')}"(으)로 들렸어요` : w.state === 'missing' ? '빠뜨린 단어' : w.state === 'korean' ? '한국어 이름: 영어 음성 인식이 받아 적지 못해서 채점에서 빼요' : ''}>{w.text}</span>{' '}</span>
                   ))}
                 </p>
               ))}
@@ -279,7 +280,8 @@ function Practice({ q, isTeacher, onSaved }) {
               <div><b>{result.extra}</b><span>추가로 말함</span></div>
             </div>
           </div>
-          <p className="muted small legend"><span className="w ok">맞음</span> <span className="w missing">빠짐</span> <span className="w unclear">다르게 들림 → 발음 확인</span></p>
+          <p className="muted small legend"><span className="w ok">맞음</span> <span className="w missing">빠짐</span> <span className="w unclear">다르게 들림 → 발음 확인</span>{result.korean > 0 && <> <span className="w korean">한국어 이름 (채점 제외)</span></>}</p>
+          {result.korean > 0 && <p className="muted small ko-note">스크립트의 한국어 이름 {result.korean}개(예: {result.words.filter((w) => w.state === 'korean').slice(0, 3).map((w) => w.text.replace(/[^A-Za-z\uAC00-\uD7A3’'-]/g, '')).join(', ')})는 영어 음성 인식이 정확히 받아 적지 못해서 점수에서 뺐어요. 이 단어는 🔊 모범 발음과 비교해 직접 확인해 주세요.</p>}
 
           {unclearWords.length > 0 && (
             <div className="pres-sec">

@@ -649,3 +649,5 @@ label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-w
 .pr-script .lines p { margin: 0; white-space: normal; }
 .pr-script .lines.hint p { letter-spacing: .04em; color: #495057; font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: 15px; }
 .practice { width: 100%; box-sizing: border-box; }
+.w.korean { color: #5f3dc4; background: #f3f0ff; }
+.ko-note { margin: -8px 0 0 !important; }
