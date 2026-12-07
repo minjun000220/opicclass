@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import ProfReport, { printReport } from './ProfReport.jsx';
 import { api } from '../lib/api.js';
 import { speakOnce, makeRecognizer, speechSupported } from '../lib/speech.js';
 import { startMock, finishMock, roughGrade, examLength, MOCK_TOTAL, MOCK_SECONDS, MOCK_TYPE_LABEL, GRADES } from '@shared/mock.js';
@@ -62,6 +63,7 @@ export default function MockTab({ linkId, space, isTeacher, reload }) {
         run={run}
         setRun={setRun}
         preview={isTeacher}
+        studentName={space.student.name}
         onSaved={loadAttempts}
       />
     );
@@ -106,7 +108,7 @@ export default function MockTab({ linkId, space, isTeacher, reload }) {
         />
       )}
 
-      <AttemptList attempts={attempts} isTeacher={isTeacher} studentName={space.student.name} onDelete={async (id) => {
+      <AttemptList linkId={linkId} attempts={attempts} isTeacher={isTeacher} studentName={space.student.name} onReload={loadAttempts} onDelete={async (id) => {
         if (!confirm('이 응시 기록을 지울까요?')) return;
         await api.del(`/api/mock/attempts/${id}`);
         loadAttempts();
@@ -189,7 +191,7 @@ function StartCard({ survey, pastTopics, isTeacher, onStart }) {
   );
 }
 
-function MockRunner({ linkId, run, setRun, preview, onSaved }) {
+function MockRunner({ linkId, run, setRun, preview, studentName, onSaved }) {
   const update = (patch) => setRun((r) => (r ? { ...r, ...(typeof patch === 'function' ? patch(r) : patch) } : r));
 
   if (run.step === 'adjust') {
@@ -212,7 +214,7 @@ function MockRunner({ linkId, run, setRun, preview, onSaved }) {
   }
 
   if (run.step === 'result') {
-    return <MockResult linkId={linkId} run={run} preview={preview} update={update} onSaved={onSaved} onClose={() => setRun(null)} />;
+    return <MockResult linkId={linkId} run={run} preview={preview} studentName={studentName} update={update} onSaved={onSaved} onClose={() => setRun(null)} />;
   }
 
   return <ExamScreen run={run} update={update} />;
@@ -415,7 +417,8 @@ function ExamScreen({ run, update }) {
   );
 }
 
-function MockResult({ linkId, run, preview, update, onSaved, onClose }) {
+function MockResult({ linkId, run, preview, studentName, update, onSaved, onClose }) {
+  const reportRef = useRef(null);
   const [scripts, setScripts] = useState({});
   const [saveError, setSaveError] = useState('');
   const [open, setOpen] = useState(null);
@@ -447,7 +450,7 @@ function MockResult({ linkId, run, preview, update, onSaved, onClose }) {
     api.post(`/api/spaces/${linkId}/mock/attempts`, {
       level: run.level + (run.adj || 0), mode: run.mode, used, grade: g.grade,
       items: run.qs.map((q, k) => ({ t: q.t, q: q.q, topic: q.topic, answer: run.answers[k], sec: run.secs[k] })),
-    }).then((d) => { update({ saved: true, attemptId: d.id }); onSaved(); }).catch((e) => setSaveError(e.message));
+    }).then((d) => { update({ saved: true, attemptId: d.id, finishedAt: d.created_at }); onSaved(); }).catch((e) => setSaveError(e.message));
   }, []);
 
   // AI 채점 (서버에 OpenAI 키가 있을 때). 학생 기록은 채점 결과도 저장돼서 선생님이 볼 수 있다.
@@ -456,7 +459,7 @@ function MockResult({ linkId, run, preview, update, onSaved, onClose }) {
     setGradeError('');
     try {
       const body = preview
-        ? { level: run.level + (run.adj || 0), items: run.qs.map((q, k) => ({ t: q.t, q: q.q, answer: run.answers[k] })) }
+        ? { level: run.level + (run.adj || 0), items: run.qs.map((q, k) => ({ t: q.t, q: q.q, answer: run.answers[k], sec: run.secs[k] })) }
         : { attemptId: run.attemptId };
       const d = await api.post(`/api/spaces/${linkId}/mock/grade`, body);
       update({ ai: d.ai });
@@ -477,14 +480,15 @@ function MockResult({ linkId, run, preview, update, onSaved, onClose }) {
 
   return (
     <div className="mock-result">
+      {report && <ProfReport ai={report} name={studentName} date={run.finishedAt} mode={run.mode} reportRef={reportRef} />}
       <div className="card result-head">
-        <div className="grade-row">
+        {!report && <div className="grade-row">
           <div>
             <p className="muted small">{report ? '✨ AI 예상 등급' : '답변 길이로 본 참고 등급'}</p>
             <div className="big-grade">{shown}</div>
           </div>
-          {grading && <div className="ai-loading"><span className="spin" />AI가 답변 {run.qs.length}개를 채점하고 있어요… (10~30초)</div>}
-        </div>
+          {grading && <div className="ai-loading"><span className="spin" />AI가 답변 {run.qs.length}개를 채점해 평가표를 만들고 있어요… (20~40초)</div>}
+        </div>}
         <div className="result-stats">
           <div><b>{answers.filter((a) => a.trim()).length}/{run.qs.length}</b><span>답한 문항</span></div>
           <div><b>{g.total}</b><span>총 단어</span></div>
@@ -492,23 +496,18 @@ function MockResult({ linkId, run, preview, update, onSaved, onClose }) {
           <div><b>{fmt(used)}</b><span>사용 시간</span></div>
         </div>
         <div className="scale">{GRADES.map((x) => <i key={x} className={x === shown ? 'hit' : ''}>{x}</i>)}</div>
-        {report?.summary && <p className="ai-summary">{report.summary}</p>}
-        {report && (
-          <div className="sw-cols">
-            <div className="sw sw-good"><h4>잘한 점</h4><ul>{report.strengths.map((x, i) => <li key={i}>{x}</li>)}</ul></div>
-            <div className="sw sw-fix"><h4>보완할 점</h4><ul>{report.improvements.map((x, i) => <li key={i}>{x}</li>)}</ul></div>
-          </div>
-        )}
         <p className="muted small">
           {report
             ? 'AI가 답변 내용(과제 수행·구성·어휘·문법·시제)을 보고 낸 예상 등급이에요. 발음과 말하기 속도는 반영되지 않아요.'
             : '이 등급은 답변 분량만 본 참고용이에요.'}
+          {report ? ' 위 평가표는 인쇄하거나 PDF로 저장할 수 있어요.' : ''}
           {preview ? ' (강사 미리보기라 기록은 저장되지 않아요.)' : run.saved ? ' 응시 기록을 선생님께 보냈어요.' : ''}
         </p>
         {saveError && <p className="error small">기록 저장 실패: {saveError}</p>}
         {gradeError && <p className="error small">AI 채점 실패: {gradeError}</p>}
         <div className="row">
           <button className="btn primary" onClick={onClose}>{preview ? '닫기' : '모의고사 홈으로'}</button>
+          {report && <button className="btn soft" onClick={() => printReport(reportRef.current)}>🖨 평가표 인쇄 · PDF 저장</button>}
           {ai.chat && !report && !grading && ready && <button className="btn soft" onClick={requestGrade}>✨ AI 채점 {gradeError ? '다시 ' : ''}받기</button>}
         </div>
       </div>
@@ -546,8 +545,24 @@ function MockResult({ linkId, run, preview, update, onSaved, onClose }) {
   );
 }
 
-function AttemptList({ attempts, isTeacher, studentName, onDelete }) {
+function AttemptList({ linkId, attempts, isTeacher, studentName, onReload, onDelete }) {
   const [open, setOpen] = useState(null);
+  const [busy, setBusy] = useState(null);
+  const [err, setErr] = useState('');
+  const reportRef = useRef(null);
+  const ai = useAi();
+  const regrade = async (id, again) => {
+    setBusy(id);
+    setErr('');
+    try {
+      await api.post(`/api/spaces/${linkId}/mock/grade`, { attemptId: id, regrade: again });
+      await onReload();
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy(null);
+    }
+  };
   if (!attempts) return null;
   return (
     <section className="card attempts">
@@ -567,13 +582,18 @@ function AttemptList({ attempts, isTeacher, studentName, onDelete }) {
             </button>
             {open === a.id && (
               <div className="attempt-body">
-                {a.ai?.summary && <p className="ai-summary">✨ {a.ai.summary}</p>}
-                {a.ai && (
-                  <div className="sw-cols">
-                    <div className="sw sw-good"><h4>잘한 점</h4><ul>{a.ai.strengths.map((x, i) => <li key={i}>{x}</li>)}</ul></div>
-                    <div className="sw sw-fix"><h4>보완할 점</h4><ul>{a.ai.improvements.map((x, i) => <li key={i}>{x}</li>)}</ul></div>
-                  </div>
-                )}
+                {a.ai && <ProfReport ai={a.ai} name={studentName} date={a.created_at} mode={a.mode} reportRef={reportRef} />}
+                <div className="row">
+                  {a.ai && <button className="btn soft sm" onClick={() => printReport(reportRef.current)}>🖨 평가표 인쇄 · PDF 저장</button>}
+                  {ai.chat && !a.ai && a.items.some((it) => it.answer.trim()) && (
+                    <button className="btn soft sm" disabled={busy === a.id} onClick={() => regrade(a.id, false)}>{busy === a.id ? 'AI 채점 중…' : '✨ AI 평가표 만들기'}</button>
+                  )}
+                  {ai.chat && isTeacher && a.ai && !a.ai.competency && (
+                    <button className="btn ghost sm" disabled={busy === a.id} onClick={() => regrade(a.id, true)}>{busy === a.id ? 'AI 채점 중…' : '✨ 새 평가표 양식으로 다시 채점'}</button>
+                  )}
+                </div>
+                {busy === a.id && <div className="ai-loading"><span className="spin" />평가표를 만들고 있어요… (20~40초)</div>}
+                {err && busy === null && <p className="error small">{err}</p>}
                 {a.items.map((it, k) => (
                   <div className="attempt-q" key={k}>
                     <div className="ri-head"><b>Q{k + 1}</b><span className="pill">{MOCK_TYPE_LABEL[it.t] || it.t}</span><span className="muted small">{it.topic}</span><span className="muted small ri-meta">{wc(it.answer)}단어 · {fmt(it.sec)}</span></div>

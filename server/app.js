@@ -537,12 +537,14 @@ routes.post('/spaces/:linkId/mock/grade', auth, async (req, res) => {
     attempt = await req.db.get('SELECT * FROM mock_attempts WHERE id = ? AND link_id = ?', Number(req.body.attemptId) || 0, link.id);
     if (!attempt) throw new HttpError(404, '응시 기록을 찾을 수 없습니다.');
     const data = JSON.parse(attempt.data);
-    if (data.ai) return res.json({ ai: data.ai });
+    // 강사는 예전 형식으로 채점된 기록을 새 평가표로 다시 채점할 수 있다.
+    const regrade = req.body.regrade && link.teacher_id === req.user.id;
+    if (data.ai && !regrade) return res.json({ ai: data.ai });
     items = data.items;
     level = data.level;
   } else {
     requireTeacherOf(link, req.user);
-    items = (Array.isArray(req.body.items) ? req.body.items : []).slice(0, 20).map((it) => ({ t: str(it?.t, 20), q: str(it?.q, 2000), answer: str(it?.answer, 8000) }));
+    items = (Array.isArray(req.body.items) ? req.body.items : []).slice(0, 20).map((it) => ({ t: str(it?.t, 20), q: str(it?.q, 2000), answer: str(it?.answer, 8000), sec: Math.max(0, Math.min(3600, Number(it?.sec) || 0)) }));
     level = Math.max(1, Math.min(6, Number(req.body.level) || 3));
   }
   if (!items?.length) throw new HttpError(400, '채점할 답변이 없습니다.');

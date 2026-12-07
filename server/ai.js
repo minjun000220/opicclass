@@ -71,30 +71,51 @@ const TYPE_EN = {
   ask_ava: 'ask the interviewer questions', etc: 'other',
 };
 
-// ---------- 모의고사 채점 ----------
+// ---------- 모의고사 채점 (평가표) ----------
+export const ERROR_TYPES = ['tense', 'sv', 'plural', 'prep', 'article'];
+const SKILLS = ['fluency', 'grammar', 'vocabulary', 'coherence'];
+
 export async function gradeMock({ items, level }) {
   const system = `You are a certified OPIc (ACTFL Oral Proficiency Interview by computer) rater for Korean learners of English.
 Answers are speech-to-text transcripts or typed text: ignore punctuation, capitalization and obvious transcription glitches (especially romanized Korean names).
 Judge: task completion for each question type, length and development, organization (intro/body/closing, connectors), vocabulary range, grammar accuracy, tense control (past tense for experiences), and fluency signals.
+For fluency use the answer length, the speaking time given for each answer (words per minute), fillers, repetitions and self-corrections visible in the transcript.
 Q1 (self-introduction) counts very little. Empty or very short answers pull the grade down strongly.
 Rating scale: NL, NM, NH, IL, IM1, IM2, IM3, IH, AL.
+Write the report like an official proficiency report: specific to THIS test taker, citing the topics they talked about, addressed to the test taker ("~해요" style).
 Write all feedback in natural Korean, except "better" which must be natural spoken English.`;
   const user = `Self-assessment level chosen by the test taker: ${level} of 6.
 
-${items.map((it, k) => `Q${k + 1} [${TYPE_EN[it.t] || it.t}] ${it.q}\nANSWER: ${(it.answer || '').trim() || '(no answer)'}`).join('\n\n')}
+${items.map((it, k) => `Q${k + 1} [${TYPE_EN[it.t] || it.t}]${it.sec ? ` (spoke ${Math.round(it.sec)}s)` : ''} ${it.q}\nANSWER: ${(it.answer || '').trim() || '(no answer)'}`).join('\n\n')}
 
 Return ONLY this JSON:
-{"grade":"IM2","summary":"2~3문장 총평 (한국어)","strengths":["잘한 점",".."],"improvements":["보완할 점","..",".."],
- "items":[{"n":1,"score":3,"comment":"1~2문장 피드백 (한국어)","better":"an improved model answer in natural spoken English, 60-110 words, building on what the test taker said (empty string for no answer is NOT allowed: write a short model answer)"}]}
+{"grade":"IM2",
+ "overall":["현재 수준을 설명하는 1문장","다음 등급으로 가려면 무엇에 집중할지 1문장"],
+ "summary":"2~3문장 총평",
+ "strengths":["강점 1문장","..",".."],
+ "improvements":["약점 1문장","..",".."],
+ "competency":{
+   "fluency":{"good":"유창성에서 잘하는 점 1문장","improve":"유창성에서 부족한 점 1문장"},
+   "grammar":{"good":"..","improve":".."},
+   "vocabulary":{"good":"..","improve":".."},
+   "coherence":{"good":"구성·연결에서 잘하는 점","improve":".."}},
+ "errors":{"tense":"시제 오류 분석 1~2문장 (실제 답변 속 틀린 표현 예시 → 고친 표현을 포함)","sv":"주어-동사 일치","plural":"복수형","prep":"전치사","article":"관사 (a / the / Ø)"},
+ "items":[{"n":1,"score":3,"comment":"1~2문장 피드백","better":"an improved model answer in natural spoken English, 60-110 words, building on what the test taker said (empty string for no answer is NOT allowed: write a short model answer)"}]}
+"strengths" and "improvements" have exactly 3 entries each. If an error type does not appear in the answers, say so briefly in that field.
 "items" must have exactly ${items.length} entries, n = question number, score = 1..5.`;
-  const r = await chatJson(system, user, { maxTokens: 6000 });
+  const r = await chatJson(system, user, { maxTokens: 8000 });
   const g = grade(r.grade);
   if (!g) throw new AiError(502, 'AI 채점 결과가 올바르지 않아요. 다시 시도해 주세요.');
+  const comp = r.competency && typeof r.competency === 'object' ? r.competency : {};
+  const errs = r.errors && typeof r.errors === 'object' ? r.errors : {};
   return {
     grade: g,
+    overall: arr(r.overall, 3),
     summary: s(r.summary, 1500),
-    strengths: arr(r.strengths),
-    improvements: arr(r.improvements),
+    strengths: arr(r.strengths, 4),
+    improvements: arr(r.improvements, 4),
+    competency: Object.fromEntries(SKILLS.map((k) => [k, { good: s(comp[k]?.good, 600), improve: s(comp[k]?.improve, 600) }])),
+    errors: Object.fromEntries(ERROR_TYPES.map((k) => [k, s(errs[k], 600)])),
     items: (Array.isArray(r.items) ? r.items : []).slice(0, 20).map((it) => ({
       n: Number(it?.n) || 0,
       score: Math.max(1, Math.min(5, Number(it?.score) || 1)),
