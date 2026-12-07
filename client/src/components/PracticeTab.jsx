@@ -4,6 +4,7 @@ import { speakOnce, makeRecognizer } from '../lib/speech.js';
 import { splitParagraphs } from '../lib/text.js';
 import { compare, missingPhrases, hintWord } from '@shared/compare.js';
 import { TypeBadge } from './Badges.jsx';
+import { useAi, canRecord, startRecording, transcribeBlob, fmtSec } from '../lib/ai.js';
 
 const MODES = [
   { id: 'read', label: '보면서 말하기', hint: '스크립트를 보면서 소리 내어 읽어요. 발음 점검용' },
@@ -91,11 +92,24 @@ function Practice({ q, isTeacher, onSaved }) {
   const finalRef = useRef('');
   const interimRef = useRef('');
   const stopSpeak = useRef(() => {});
+  // OpenAI 키가 있으면 녹음 → AI(Whisper)로 받아 적기 (더 정확하고, 아이폰 앱에서도 동작)
+  const ai = useAi();
+  const useWhisper = ai.stt && canRecord;
+  const voiceOK = useWhisper || hasSR;
+  const aiRec = useRef(null);
+  const [recSec, setRecSec] = useState(0);
+  const [transcribing, setTranscribing] = useState(false);
+  useEffect(() => { if (useWhisper && !typed) setTyping(false); }, [useWhisper]);
+  useEffect(() => {
+    if (!listening || !useWhisper) return undefined;
+    const t = setInterval(() => setRecSec(Math.round((Date.now() - (aiRec.current?.startedAt || Date.now())) / 1000)), 500);
+    return () => clearInterval(t);
+  }, [listening, useWhisper]);
 
   const target = scope == null ? sentences.join(' ') : sentences[scope];
   // 화면에는 문장마다 한 줄씩 보여 준다.
   const lines = scope == null ? sentences : [sentences[scope]];
-  useEffect(() => () => { wantRef.current = false; recRef.current?.abort?.(); stopSpeak.current(); }, []);
+  useEffect(() => () => { wantRef.current = false; recRef.current?.abort?.(); aiRec.current?.cancel(); stopSpeak.current(); }, []);
   useEffect(() => { setResult(null); setHeard(''); setTyped(''); setMsg(''); }, [scope, mode]);
 
   const say = (text, rate) => { stopSpeak.current(); stopSpeak.current = speakOnce(text, { rate }); };
@@ -147,7 +161,36 @@ function Practice({ q, isTeacher, onSaved }) {
     rec.start();
   };
 
+  const startWhisper = async () => {
+    stopSpeak.current();
+    setResult(null);
+    setMsg('');
+    setRecSec(0);
+    try {
+      aiRec.current = await startRecording();
+      setListening(true);
+    } catch {
+      setMsg('마이크를 켜지 못했어요. 브라우저 설정에서 이 사이트의 마이크를 허용해 주세요.');
+    }
+  };
+  const stopWhisper = async () => {
+    const r = aiRec.current;
+    aiRec.current = null;
+    setListening(false);
+    if (!r) return;
+    const blob = await r.stop();
+    setTranscribing(true);
+    try {
+      evaluate(await transcribeBlob(blob, q.script));
+    } catch (e) {
+      setMsg(`${e.message}${hasSR ? ' (잠시 뒤 다시 시도해 주세요)' : ''}`);
+    } finally {
+      setTranscribing(false);
+    }
+  };
+
   const start = () => {
+    if (useWhisper) return startWhisper();
     stopSpeak.current();
     finalRef.current = '';
     interimRef.current = '';
@@ -158,7 +201,11 @@ function Practice({ q, isTeacher, onSaved }) {
     setListening(true);
     try { listenOnce(); } catch { wantRef.current = false; setListening(false); setMsg('음성 인식을 시작하지 못했어요. 타이핑으로 확인해 주세요.'); }
   };
-  const stop = () => { wantRef.current = false; recRef.current?.stop(); };
+  const stop = () => {
+    if (useWhisper) return stopWhisper();
+    wantRef.current = false;
+    recRef.current?.stop();
+  };
 
   // 문장별 점수 (전체 연습 결과에서)
   const perSentence = useMemo(() => {
@@ -249,19 +296,23 @@ function Practice({ q, isTeacher, onSaved }) {
         )}
 
         <div className="pr-actions">
-          {!typing && hasSR && (
-            <button className={`mic big ${listening ? 'on' : ''}`} onClick={listening ? stop : start}>
+          {!typing && voiceOK && (
+            <button className={`mic big ${listening ? 'on' : ''}`} disabled={transcribing} onClick={listening ? stop : start}>
               <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v7a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V22h2v-3.1A7 7 0 0 0 19 12z" /></svg>
               {listening ? '다 말했어요 · 확인하기' : result ? '다시 말하기' : '말하기 시작'}
             </button>
           )}
           <button className="btn soft sm" onClick={() => say(target, 0.9)}>🔊 모범 발음 듣기</button>
-          {hasSR && <button className="btn ghost sm" onClick={() => setTyping(!typing)}>{typing ? '🎤 말로 확인' : '⌨️ 타이핑으로 확인'}</button>}
+          {voiceOK && <button className="btn ghost sm" onClick={() => setTyping(!typing)}>{typing ? '🎤 말로 확인' : '⌨️ 타이핑으로 확인'}</button>}
+          {useWhisper && <span className="ai-chip" title="녹음한 목소리를 AI(OpenAI Whisper)가 받아 적어요">✨ AI 받아 적기</span>}
         </div>
-        {listening && <p className="live">{interim || '듣고 있어요… 외운 대로 말해 보세요.'}</p>}
+        {listening && (useWhisper
+          ? <p className="live rec">● 녹음 중 {fmtSec(recSec)} · 다 말했으면 버튼을 눌러 주세요</p>
+          : <p className="live">{interim || '듣고 있어요… 외운 대로 말해 보세요.'}</p>)}
+        {transcribing && <p className="live ai">✨ AI가 받아 적는 중…</p>}
         {typing && (
           <div className="pr-typing">
-            {!hasSR && <p className="muted small">이 브라우저는 음성 인식을 지원하지 않아요. 외운 내용을 타이핑해서 빠진 곳을 확인하세요. (Chrome·Edge·Safari에서는 말로 확인할 수 있어요)</p>}
+            {!voiceOK && <p className="muted small">이 브라우저는 음성 인식을 지원하지 않아요. 외운 내용을 타이핑해서 빠진 곳을 확인하세요. (Chrome·Edge·Safari에서는 말로 확인할 수 있어요)</p>}
             <textarea rows={5} value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="외운 스크립트를 적어 보세요." />
             <button className="btn primary sm" disabled={!typed.trim()} onClick={() => evaluate(typed)}>확인하기</button>
           </div>

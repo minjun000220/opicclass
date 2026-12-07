@@ -4,6 +4,7 @@ import { speakOnce, makeRecognizer, speechSupported } from '../lib/speech.js';
 import { startMock, finishMock, roughGrade, examLength, MOCK_TOTAL, MOCK_SECONDS, MOCK_TYPE_LABEL, GRADES } from '@shared/mock.js';
 import { SELF_ASSESSMENT, MULTI_PART_IDS, findOption } from '@shared/survey.js';
 import { hasPastQuestions } from '@shared/bank.js';
+import { useAi, canRecord, startRecording, transcribeBlob } from '../lib/ai.js';
 
 const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.max(0, s) % 60).padStart(2, '0')}`;
 const wc = (t) => (t.match(/[A-Za-z']+/g) || []).length;
@@ -226,6 +227,12 @@ function ExamScreen({ run, update }) {
   const [confirmEnd, setConfirmEnd] = useState(false);
   const recRef = useRef(null);
   const stopSpeak = useRef(() => {});
+  // OpenAI 키가 있으면 녹음 → AI 받아 적기, 없으면 브라우저 음성 인식
+  const ai = useAi();
+  const useWhisper = ai.stt && canRecord;
+  const aiRec = useRef(null);
+  const [transcribing, setTranscribing] = useState(0);
+  const [micError, setMicError] = useState('');
   const total = run.i < 7 ? run.total || MOCK_TOTAL : run.qs.length;
 
   // 타이머: 전체 남은 시간 + 문항별 경과
@@ -241,7 +248,7 @@ function ExamScreen({ run, update }) {
     return () => clearInterval(t);
   }, []);
 
-  useEffect(() => () => { stopSpeak.current(); recRef.current?.abort?.(); }, []);
+  useEffect(() => () => { stopSpeak.current(); recRef.current?.abort?.(); aiRec.current?.cancel(); }, []);
   useEffect(() => { setPartial(''); setConfirmEnd(false); }, [run.i]);
 
   const play = () => {
@@ -258,10 +265,37 @@ function ExamScreen({ run, update }) {
 
   const setAnswer = (text) => update((r) => { const answers = [...r.answers]; answers[r.i] = text; return { answers }; });
 
-  const stopListening = () => { recRef.current?.stop(); };
-  const toggleMic = () => {
+  // AI 녹음: 녹음을 시작한 문항에 받아 적은 내용을 붙인다 (다음 문항으로 넘어가도 안전).
+  const stopWhisper = async () => {
+    const r = aiRec.current;
+    aiRec.current = null;
+    setListening(false);
+    if (!r) return;
+    const blob = await r.stop();
+    setTranscribing((n) => n + 1);
+    try {
+      const text = await transcribeBlob(blob);
+      if (text) update((st) => { const answers = [...st.answers]; answers[r.idx] = `${answers[r.idx].trim()} ${text}`.trim(); return { answers }; });
+    } catch (e) {
+      setMicError(e.message);
+    } finally {
+      setTranscribing((n) => n - 1);
+    }
+  };
+  const stopListening = () => { if (aiRec.current) stopWhisper(); else recRef.current?.stop(); };
+  const toggleMic = async () => {
     if (listening) return stopListening();
     stopSpeak.current();
+    setMicError('');
+    if (useWhisper) {
+      try {
+        aiRec.current = { ...(await startRecording()), idx: run.i };
+        setListening(true);
+      } catch {
+        setMicError('마이크를 켜지 못했어요. 브라우저 설정에서 마이크를 허용해 주세요.');
+      }
+      return;
+    }
     const rec = makeRecognizer();
     if (!rec) return;
     recRef.current = rec;
@@ -298,7 +332,7 @@ function ExamScreen({ run, update }) {
   const toggleQ = () => update((r) => ({ showQ: !(r.showQ ?? r.mode === 'practice'), shown: r.shown.map(() => false) }));
   const toggleA = () => update((r) => { const v = !(r.showA ?? true); localStorage.setItem('oig.mock.showA', v ? '1' : '0'); return { showA: v }; });
   const answer = run.answers[run.i];
-  const hasMic = !!(typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition));
+  const hasMic = useWhisper || !!(typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition));
 
   return (
     <div className="exam">
@@ -350,11 +384,14 @@ function ExamScreen({ run, update }) {
             <div className="row">
               <button className={`mic ${listening ? 'on' : ''}`} onClick={toggleMic}>
                 <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v7a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V22h2v-3.1A7 7 0 0 0 19 12z" /></svg>
-                {listening ? '듣는 중… 눌러서 멈춤' : '말로 답하기'}
+                {listening ? (useWhisper ? '● 녹음 중… 눌러서 멈춤' : '듣는 중… 눌러서 멈춤') : '말로 답하기'}
               </button>
-              <span className="muted small">말하면 아래에 영어로 받아 적어요.</span>
+              <span className="muted small">
+                {transcribing > 0 ? '✨ AI가 받아 적는 중…' : useWhisper ? '✨ 다 말하고 멈추면 AI가 받아 적어요.' : '말하면 아래에 영어로 받아 적어요.'}
+              </span>
             </div>
           )}
+          {micError && <p className="error small">{micError}</p>}
           {partial && showA && <p className="partial">{partial}</p>}
           <div className={`answer-box ${showA ? '' : 'masked'}`}>
             <textarea value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder={showA ? '영어로 답하세요. 말로 답하면 여기에 쌓이고, 직접 고칠 수도 있어요.' : ''} />
@@ -382,9 +419,13 @@ function MockResult({ linkId, run, preview, update, onSaved, onClose }) {
   const [scripts, setScripts] = useState({});
   const [saveError, setSaveError] = useState('');
   const [open, setOpen] = useState(null);
+  const [grading, setGrading] = useState(false);
+  const [gradeError, setGradeError] = useState('');
+  const ai = useAi();
   const answers = run.answers.slice(0, run.qs.length);
   const g = roughGrade(answers);
   const used = MOCK_SECONDS - run.left;
+  const report = run.ai || null;
 
   // 선생님이 써 둔 스크립트가 있는 문제는 결과에서 바로 비교할 수 있게
   useEffect(() => {
@@ -406,15 +447,43 @@ function MockResult({ linkId, run, preview, update, onSaved, onClose }) {
     api.post(`/api/spaces/${linkId}/mock/attempts`, {
       level: run.level + (run.adj || 0), mode: run.mode, used, grade: g.grade,
       items: run.qs.map((q, k) => ({ t: q.t, q: q.q, topic: q.topic, answer: run.answers[k], sec: run.secs[k] })),
-    }).then(() => { update({ saved: true }); onSaved(); }).catch((e) => setSaveError(e.message));
+    }).then((d) => { update({ saved: true, attemptId: d.id }); onSaved(); }).catch((e) => setSaveError(e.message));
   }, []);
+
+  // AI 채점 (서버에 OpenAI 키가 있을 때). 학생 기록은 채점 결과도 저장돼서 선생님이 볼 수 있다.
+  const requestGrade = async () => {
+    setGrading(true);
+    setGradeError('');
+    try {
+      const body = preview
+        ? { level: run.level + (run.adj || 0), items: run.qs.map((q, k) => ({ t: q.t, q: q.q, answer: run.answers[k] })) }
+        : { attemptId: run.attemptId };
+      const d = await api.post(`/api/spaces/${linkId}/mock/grade`, body);
+      update({ ai: d.ai });
+      if (!preview) onSaved();
+    } catch (e) {
+      setGradeError(e.message);
+    } finally {
+      setGrading(false);
+    }
+  };
+  const ready = preview ? run.saved : !!run.attemptId;
+  useEffect(() => {
+    if (ai.chat && ready && !report && !grading && !gradeError && answers.some((a) => a.trim())) requestGrade();
+  }, [ai.chat, ready]);
+
+  const shown = report?.grade || g.grade;
+  const itemOf = (k) => report?.items?.find((x) => x.n === k + 1);
 
   return (
     <div className="mock-result">
       <div className="card result-head">
-        <div>
-          <p className="muted small">답변 길이로 본 참고 등급</p>
-          <div className="big-grade">{g.grade}</div>
+        <div className="grade-row">
+          <div>
+            <p className="muted small">{report ? '✨ AI 예상 등급' : '답변 길이로 본 참고 등급'}</p>
+            <div className="big-grade">{shown}</div>
+          </div>
+          {grading && <div className="ai-loading"><span className="spin" />AI가 답변 {run.qs.length}개를 채점하고 있어요… (10~30초)</div>}
         </div>
         <div className="result-stats">
           <div><b>{answers.filter((a) => a.trim()).length}/{run.qs.length}</b><span>답한 문항</span></div>
@@ -422,13 +491,25 @@ function MockResult({ linkId, run, preview, update, onSaved, onClose }) {
           <div><b>{g.avg}</b><span>문항 평균 단어</span></div>
           <div><b>{fmt(used)}</b><span>사용 시간</span></div>
         </div>
-        <div className="scale">{GRADES.map((x) => <i key={x} className={x === g.grade ? 'hit' : ''}>{x}</i>)}</div>
-        <p className="muted small">실제 등급은 발음·문법·구성까지 보고 정해져요. 이 등급은 답변 분량만 본 참고용이에요.
+        <div className="scale">{GRADES.map((x) => <i key={x} className={x === shown ? 'hit' : ''}>{x}</i>)}</div>
+        {report?.summary && <p className="ai-summary">{report.summary}</p>}
+        {report && (
+          <div className="sw-cols">
+            <div className="sw sw-good"><h4>잘한 점</h4><ul>{report.strengths.map((x, i) => <li key={i}>{x}</li>)}</ul></div>
+            <div className="sw sw-fix"><h4>보완할 점</h4><ul>{report.improvements.map((x, i) => <li key={i}>{x}</li>)}</ul></div>
+          </div>
+        )}
+        <p className="muted small">
+          {report
+            ? 'AI가 답변 내용(과제 수행·구성·어휘·문법·시제)을 보고 낸 예상 등급이에요. 발음과 말하기 속도는 반영되지 않아요.'
+            : '이 등급은 답변 분량만 본 참고용이에요.'}
           {preview ? ' (강사 미리보기라 기록은 저장되지 않아요.)' : run.saved ? ' 응시 기록을 선생님께 보냈어요.' : ''}
         </p>
         {saveError && <p className="error small">기록 저장 실패: {saveError}</p>}
+        {gradeError && <p className="error small">AI 채점 실패: {gradeError}</p>}
         <div className="row">
           <button className="btn primary" onClick={onClose}>{preview ? '닫기' : '모의고사 홈으로'}</button>
+          {ai.chat && !report && !grading && ready && <button className="btn soft" onClick={requestGrade}>✨ AI 채점 {gradeError ? '다시 ' : ''}받기</button>}
         </div>
       </div>
 
@@ -436,17 +517,21 @@ function MockResult({ linkId, run, preview, update, onSaved, onClose }) {
       <div className="result-list">
         {run.qs.map((q, k) => {
           const script = scripts[q.q.trim()];
+          const it = itemOf(k);
           return (
             <div className="card result-item" key={k}>
               <div className="ri-head">
                 <b>Q{k + 1}</b>
                 <span className="pill">{MOCK_TYPE_LABEL[q.t]}</span>
                 {q.topic && <span className="muted small">{q.topic}</span>}
+                {it && <span className={`pill score s${it.score}`}>{it.score}/5</span>}
                 <span className="muted small ri-meta">{wc(run.answers[k])}단어 · {fmt(run.secs[k])}</span>
               </div>
               <p className="ri-q">{q.q}</p>
               {q.ko && <p className="ko">{q.ko}</p>}
               <div className="ri-ans">{run.answers[k].trim() || <span className="muted">(답변 없음)</span>}</div>
+              {it?.comment && <p className="ai-comment">✨ {it.comment}</p>}
+              {it?.better && <details className="better"><summary>AI 모범 답안 보기</summary><p>{it.better}</p></details>}
               {script && (
                 <>
                   <button className="btn soft xs" onClick={() => setOpen(open === k ? null : k)}>{open === k ? '선생님 스크립트 접기' : '선생님 스크립트 보기'}</button>
@@ -473,7 +558,7 @@ function AttemptList({ attempts, isTeacher, studentName, onDelete }) {
         return (
           <div className="attempt" key={a.id}>
             <button className="attempt-row" onClick={() => setOpen(open === a.id ? null : a.id)}>
-              <span className="attempt-grade">{a.grade || '–'}</span>
+              <span className={`attempt-grade ${a.ai ? 'ai' : ''}`} title={a.ai ? 'AI 예상 등급' : '답변 길이로 본 참고 등급'}>{a.ai?.grade || a.grade || '–'}</span>
               <span className="grow">
                 <b>{dateText(a.created_at)}</b>
                 <span className="muted small"> · Lv.{a.level} · {a.mode === 'practice' ? '연습' : '실전'} · {answered}/{a.items.length}문항 · {fmt(a.used)}</span>
@@ -482,11 +567,27 @@ function AttemptList({ attempts, isTeacher, studentName, onDelete }) {
             </button>
             {open === a.id && (
               <div className="attempt-body">
+                {a.ai?.summary && <p className="ai-summary">✨ {a.ai.summary}</p>}
+                {a.ai && (
+                  <div className="sw-cols">
+                    <div className="sw sw-good"><h4>잘한 점</h4><ul>{a.ai.strengths.map((x, i) => <li key={i}>{x}</li>)}</ul></div>
+                    <div className="sw sw-fix"><h4>보완할 점</h4><ul>{a.ai.improvements.map((x, i) => <li key={i}>{x}</li>)}</ul></div>
+                  </div>
+                )}
                 {a.items.map((it, k) => (
                   <div className="attempt-q" key={k}>
                     <div className="ri-head"><b>Q{k + 1}</b><span className="pill">{MOCK_TYPE_LABEL[it.t] || it.t}</span><span className="muted small">{it.topic}</span><span className="muted small ri-meta">{wc(it.answer)}단어 · {fmt(it.sec)}</span></div>
                     <p className="ri-q">{it.q}</p>
                     <div className="ri-ans">{it.answer.trim() || <span className="muted">(답변 없음)</span>}</div>
+                    {a.ai?.items?.find((x) => x.n === k + 1) && (() => {
+                      const r = a.ai.items.find((x) => x.n === k + 1);
+                      return (
+                        <>
+                          <p className="ai-comment">✨ <b>{r.score}/5</b> · {r.comment}</p>
+                          {r.better && <details className="better"><summary>AI 모범 답안 보기</summary><p>{r.better}</p></details>}
+                        </>
+                      );
+                    })()}
                   </div>
                 ))}
                 {isTeacher && <button className="btn ghost sm danger" onClick={() => onDelete(a.id)}>기록 삭제</button>}

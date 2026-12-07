@@ -8,6 +8,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getDb, DATA_DIR, DATABASE_URL, DB_REGION } from './db.js';
 import { translateSentences, saveTranslation } from './translate.js';
+import { aiEnabled, gradeMock, checkScript, transcribe } from './ai.js';
+import { isKoreanWord } from '../shared/compare.js';
 import { getTopicTemplate } from '../shared/bank.js';
 import { QTYPE_IDS } from '../shared/qtypes.js';
 
@@ -343,13 +345,15 @@ routes.patch('/questions/:id', auth, async (req, res) => {
   requireTeacherOf(link, req.user);
   const b = req.body;
   const question = await req.db.get(
-    'UPDATE questions SET qtype = ?, ko = ?, visible = ?, text = ?, script = ?, memo = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? RETURNING *',
+    'UPDATE questions SET qtype = ?, ko = ?, visible = ?, text = ?, script = ?, memo = ?, ai_grade = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? RETURNING *',
     b.qtype !== undefined ? qtype(b.qtype) : q.qtype,
     b.ko !== undefined ? str(b.ko, 500).trim() : q.ko,
     b.visible !== undefined ? (b.visible ? 1 : 0) : q.visible,
     b.text !== undefined ? str(b.text, 2000).trim() || q.text : q.text,
     b.script !== undefined ? str(b.script) : q.script,
     b.memo !== undefined ? str(b.memo, 5000) : q.memo,
+    // 스크립트가 바뀌면 이전 AI 예상 등급은 지운다.
+    b.script !== undefined && str(b.script) !== q.script ? '' : q.ai_grade || '',
     q.id,
   );
   res.json({ question });
@@ -486,6 +490,85 @@ routes.delete('/mock/attempts/:id', auth, async (req, res) => {
   requireTeacherOf(link, req.user);
   await req.db.run('DELETE FROM mock_attempts WHERE id = ?', row.id);
   res.json({ ok: true });
+});
+
+// ---------- AI (OpenAI, 선택) ----------
+// 하루 사용량 제한 (비용 보호). 환경 변수로 바꿀 수 있다.
+const LIMITS = {
+  stt: Number(process.env.AI_LIMIT_STT) || 300,
+  grade: Number(process.env.AI_LIMIT_GRADE) || 15,
+  check: Number(process.env.AI_LIMIT_CHECK) || 200,
+};
+async function useQuota(db, user, kind) {
+  const day = new Date().toISOString().slice(0, 10);
+  const row = await db.get(
+    `INSERT INTO ai_usage (user_id, day, kind, count) VALUES (?, ?, ?, 1)
+     ON CONFLICT (user_id, day, kind) DO UPDATE SET count = ai_usage.count + 1 RETURNING count`,
+    user.id, day, kind,
+  );
+  if (Number(row.count) > LIMITS[kind]) {
+    const label = { stt: 'AI 받아 적기', grade: 'AI 채점', check: 'AI 문법 검사' }[kind];
+    throw new HttpError(429, `오늘 ${label} 사용 횟수(${LIMITS[kind]}회)를 다 썼어요. 내일 다시 이용해 주세요.`);
+  }
+}
+
+routes.get('/ai/status', async (_req, res) => {
+  const on = aiEnabled();
+  res.json({ chat: on, stt: on });
+});
+
+// 녹음 파일(오디오 바이트 그대로)을 받아 영어로 받아 적는다. ?hint= 스크립트(한국어 이름 철자 힌트용)
+routes.post('/ai/transcribe', express.raw({ type: () => true, limit: '4mb' }), auth, async (req, res) => {
+  const buf = Buffer.isBuffer(req.body) ? req.body : null;
+  if (!buf || buf.length < 1000) throw new HttpError(400, '녹음된 소리가 너무 짧아요. 다시 말해 주세요.');
+  await useQuota(req.db, req.user, 'stt');
+  const hintSrc = str(req.query.hint, 4000);
+  const names = [...new Set(hintSrc.split(/\s+/).filter(isKoreanWord).map((w) => w.replace(/[^A-Za-z'’-]/g, '')).filter(Boolean))].slice(0, 30);
+  const text = await transcribe(buf, String(req.headers['content-type'] || 'audio/webm'), names.join(', '));
+  res.json({ text });
+});
+
+// 모의고사 AI 채점. attemptId 가 있으면 저장된 응시 기록을 채점해서 결과도 함께 저장한다.
+// 강사 미리보기(기록 없음)는 items 를 직접 보낸다.
+routes.post('/spaces/:linkId/mock/grade', auth, async (req, res) => {
+  const link = await getSpace(req.db, req.params.linkId, req.user);
+  let items, level, attempt = null;
+  if (req.body.attemptId) {
+    attempt = await req.db.get('SELECT * FROM mock_attempts WHERE id = ? AND link_id = ?', Number(req.body.attemptId) || 0, link.id);
+    if (!attempt) throw new HttpError(404, '응시 기록을 찾을 수 없습니다.');
+    const data = JSON.parse(attempt.data);
+    if (data.ai) return res.json({ ai: data.ai });
+    items = data.items;
+    level = data.level;
+  } else {
+    requireTeacherOf(link, req.user);
+    items = (Array.isArray(req.body.items) ? req.body.items : []).slice(0, 20).map((it) => ({ t: str(it?.t, 20), q: str(it?.q, 2000), answer: str(it?.answer, 8000) }));
+    level = Math.max(1, Math.min(6, Number(req.body.level) || 3));
+  }
+  if (!items?.length) throw new HttpError(400, '채점할 답변이 없습니다.');
+  await useQuota(req.db, req.user, 'grade');
+  const ai = await gradeMock({ items, level });
+  if (attempt) {
+    const data = JSON.parse(attempt.data);
+    await req.db.run('UPDATE mock_attempts SET data = ? WHERE id = ?', JSON.stringify({ ...data, ai }), attempt.id);
+  }
+  res.json({ ai });
+});
+
+// 강사: 스크립트 문법 검사 + 예상 등급
+routes.post('/questions/:id/check', auth, async (req, res) => {
+  const { q, link } = await getQuestion(req.db, req.params.id, req.user);
+  requireTeacherOf(link, req.user);
+  const script = typeof req.body.script === 'string' ? str(req.body.script) : q.script;
+  if (!script.trim()) throw new HttpError(400, '검사할 스크립트가 없어요.');
+  await useQuota(req.db, req.user, 'check');
+  const result = await checkScript({ question: q.text, qtype: q.qtype, script });
+  // 저장된 스크립트를 검사한 경우에만 예상 등급을 문제에 기록한다.
+  let question = q;
+  if (script === q.script) {
+    question = await req.db.get('UPDATE questions SET ai_grade = ? WHERE id = ? RETURNING *', result.grade, q.id);
+  }
+  res.json({ ...result, question });
 });
 
 // ---------- 번역 ----------

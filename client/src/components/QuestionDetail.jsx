@@ -6,6 +6,7 @@ import { wordCount } from '../lib/text.js';
 import { TypeBadge } from './Badges.jsx';
 import SpeechBar from './SpeechBar.jsx';
 import ScriptReader from './ScriptReader.jsx';
+import { useAi } from '../lib/ai.js';
 
 export default function QuestionDetail({ question, isTeacher, onClose, onSaved, onDeleted }) {
   const q = question;
@@ -18,6 +19,12 @@ export default function QuestionDetail({ question, isTeacher, onClose, onSaved, 
   const [saveState, setSaveState] = useState('saved');
   const timer = useRef(null);
   const pending = useRef(null);
+  // AI 문법 검사 + 예상 등급 (강사 전용, 서버에 OpenAI 키가 있을 때만)
+  const ai = useAi();
+  const [check, setCheck] = useState(null);
+  const [checking, setChecking] = useState(false);
+  const [checkError, setCheckError] = useState('');
+  const [applied, setApplied] = useState(() => new Set());
 
   useEffect(() => localStorage.setItem('oig.hideQ', hideText ? '1' : '0'), [hideText]);
 
@@ -49,6 +56,39 @@ export default function QuestionDetail({ question, isTeacher, onClose, onSaved, 
     if (pending.current) api.patch(`/api/questions/${q.id}`, pending.current).then((d) => onSaved(d.question)).catch(() => {});
   }, []);
 
+  const runCheck = async () => {
+    if (pending.current) { clearTimeout(timer.current); const p = pending.current; pending.current = null; await save(p); }
+    setChecking(true);
+    setCheckError('');
+    setApplied(new Set());
+    try {
+      const d = await api.post(`/api/questions/${q.id}/check`, { script: draft.script });
+      setCheck(d);
+      if (d.question) onSaved(d.question);
+    } catch (e) {
+      setCheckError(e.message);
+    } finally {
+      setChecking(false);
+    }
+  };
+  const setScript = async (script) => {
+    clearTimeout(timer.current);
+    pending.current = null;
+    setDraft((d) => ({ ...d, script }));
+    await save({ script });
+  };
+  const applyIssue = (i) => {
+    const it = check.issues[i];
+    if (!draft.script.includes(it.original)) { alert('스크립트에서 이 부분을 찾지 못했어요. 이미 고쳤을 수 있어요.'); return; }
+    setScript(draft.script.replace(it.original, it.fixed));
+    setApplied(new Set([...applied, i]));
+  };
+  const applyAll = () => {
+    if (!confirm('AI 수정본으로 스크립트 전체를 바꿀까요?')) return;
+    setScript(check.corrected);
+    setApplied(new Set(check.issues.map((_, i) => i)));
+  };
+
   const saveMeta = async () => {
     if (await save(meta)) setEditMeta(false);
   };
@@ -63,6 +103,7 @@ export default function QuestionDetail({ question, isTeacher, onClose, onSaved, 
       <div className="detail-head">
         <div className="qitem-badges">
           <TypeBadge type={q.qtype} />
+          {isTeacher && q.ai_grade && <span className="ai-grade" title="AI 예상 등급 (이 스크립트를 유창하게 말했을 때)">예상 {q.ai_grade}</span>}
         </div>
         <span className="grow" />
         {isTeacher && (
@@ -117,12 +158,54 @@ export default function QuestionDetail({ question, isTeacher, onClose, onSaved, 
           </div>
         )}
         <span className="grow" />
+        {isTeacher && ai.chat && draft.script.trim() && (
+          <button className="btn soft xs ai-btn" disabled={checking} onClick={runCheck}>{checking ? '검사 중…' : '✨ 문법 검사 · 예상 등급'}</button>
+        )}
         {isTeacher && mode === 'edit' && (
           <span className={`save-state ${saveState}`}>
             {{ saved: '저장됨', saving: '저장 중…', dirty: '입력 중…', error: '저장 실패' }[saveState]}
           </span>
         )}
       </div>
+
+      {checking && <div className="ai-loading"><span className="spin" />AI가 스크립트를 검사하고 있어요… (5~20초)</div>}
+      {checkError && <p className="error small">AI 검사 실패: {checkError}</p>}
+      {check && isTeacher && (
+        <div className="card ai-check">
+          <div className="ac-top">
+            <div>
+              <p className="muted small">✨ AI 예상 등급 · 이 스크립트를 유창하게 말했을 때</p>
+              <div className="ac-grade">{check.grade}</div>
+            </div>
+            <p className="ac-reason">{check.grade_reason}</p>
+            <button className="icon-btn" title="닫기" onClick={() => setCheck(null)}>✕</button>
+          </div>
+          {check.issues.length ? (
+            <>
+              <div className="ac-head">
+                <h4>고칠 곳 {check.issues.length}개</h4>
+                <button className="btn primary xs" onClick={applyAll}>수정본 전체 적용</button>
+              </div>
+              <div className="ac-issues">
+                {check.issues.map((it, i) => (
+                  <div key={i} className={`ac-issue ${applied.has(i) ? 'done' : ''}`}>
+                    <span className={`ac-type t-${it.type}`}>{{ grammar: '문법', word: '단어', natural: '자연스럽게' }[it.type]}</span>
+                    <div className="grow">
+                      <p><del>{it.original}</del> → <ins>{it.fixed}</ins></p>
+                      <p className="muted small">{it.reason}</p>
+                    </div>
+                    <button className="btn soft xs" disabled={applied.has(i)} onClick={() => applyIssue(i)}>{applied.has(i) ? '적용됨' : '적용'}</button>
+                  </div>
+                ))}
+              </div>
+            </>
+          ) : <p className="success">문법 오류가 없어요. 👍</p>}
+          {check.tips.length > 0 && (
+            <div className="ac-tips"><h4>등급을 올리려면</h4><ul>{check.tips.map((t, i) => <li key={i}>{t}</li>)}</ul></div>
+          )}
+          <p className="muted small">AI 검사는 참고용이에요. 적용 전에 한 번 더 읽어 봐 주세요. 스크립트를 고치면 예상 등급은 다시 검사해야 해요.</p>
+        </div>
+      )}
 
       {isTeacher && mode === 'edit' ? (
         <div className="editor">

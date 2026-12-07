@@ -87,6 +87,14 @@ CREATE TABLE IF NOT EXISTS practice_logs (
 CREATE INDEX IF NOT EXISTS idx_practice_q ON practice_logs(question_id);
 CREATE INDEX IF NOT EXISTS idx_practice_link ON practice_logs(link_id);
 
+CREATE TABLE IF NOT EXISTS ai_usage (
+  user_id INTEGER NOT NULL,
+  day TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  count INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, day, kind)
+);
+
 CREATE TABLE IF NOT EXISTS translations (
   source TEXT PRIMARY KEY,
   target TEXT NOT NULL,
@@ -105,6 +113,7 @@ const MIGRATIONS = [
   "ALTER TABLE questions ADD COLUMN ko TEXT NOT NULL DEFAULT ''",
   'ALTER TABLE questions ADD COLUMN visible INTEGER NOT NULL DEFAULT 1',
   'ALTER TABLE links ADD COLUMN mock_enabled INTEGER NOT NULL DEFAULT 0',
+  "ALTER TABLE questions ADD COLUMN ai_grade TEXT NOT NULL DEFAULT ''",
 ];
 
 // SQLite 는 SERIAL/TIMESTAMPTZ 대신 아래로 바꿔서 같은 스키마를 쓴다.
