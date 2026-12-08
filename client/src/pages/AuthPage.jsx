@@ -52,6 +52,9 @@ export default function AuthPage({ mode }) {
             ))}
           </div>
         )}
+        {signup && form.role === 'teacher' && (
+          <p className="note small">강사 계정은 가입 후 관리자 승인을 받아야 사용할 수 있어요.</p>
+        )}
         {signup && (
           <label>이름<input value={form.name} onChange={set('name')} placeholder="홍길동" required /></label>
         )}

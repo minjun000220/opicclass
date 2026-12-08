@@ -115,6 +115,9 @@ const MIGRATIONS = [
   'ALTER TABLE links ADD COLUMN mock_enabled INTEGER NOT NULL DEFAULT 0',
   "ALTER TABLE questions ADD COLUMN ai_grade TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE questions ADD COLUMN script_by TEXT NOT NULL DEFAULT ''",
+  // is_admin: 최고 관리자. approved: 관리자 승인 여부 (기존 계정은 모두 승인된 상태로 둔다)
+  'ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE users ADD COLUMN approved INTEGER NOT NULL DEFAULT 1',
 ];
 
 // SQLite 는 SERIAL/TIMESTAMPTZ 대신 아래로 바꿔서 같은 스키마를 쓴다.

@@ -6,6 +6,8 @@ import TeacherHome from './pages/TeacherHome.jsx';
 import StudentHome from './pages/StudentHome.jsx';
 import SpacePage from './pages/SpacePage.jsx';
 import PrintPage from './pages/PrintPage.jsx';
+import AdminHome from './pages/AdminHome.jsx';
+import PendingPage from './pages/PendingPage.jsx';
 import Layout from './components/Layout.jsx';
 
 const AuthCtx = createContext(null);
@@ -33,6 +35,20 @@ export default function App() {
             <Route path="/login" element={<AuthPage mode="login" />} />
             <Route path="/signup" element={<AuthPage mode="signup" />} />
             <Route path="*" element={<Navigate to="/login" replace />} />
+          </>
+        ) : user.pending ? (
+          <>
+            <Route element={<Layout />}>
+              <Route path="/" element={<PendingPage />} />
+            </Route>
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </>
+        ) : user.role === 'admin' ? (
+          <>
+            <Route element={<Layout />}>
+              <Route path="/" element={<AdminHome />} />
+            </Route>
+            <Route path="*" element={<Navigate to="/" replace />} />
           </>
         ) : (
           <>

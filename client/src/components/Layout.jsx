@@ -11,7 +11,7 @@ export default function Layout() {
         <Link to="/" className="brand"><Logo size={30} /></Link>
         <div className="topbar-right">
           <InstallApp className="btn soft sm install-btn" />
-          <span className={`role-pill ${user.role}`}>{user.role === 'teacher' ? '강사' : '학생'}</span>
+          <span className={`role-pill ${user.role}`}>{{ admin: '관리자', teacher: '강사' }[user.role] || '학생'}</span>
           <span className="me">{user.name} <small>@{user.username}</small></span>
           <button className="btn ghost sm" onClick={logout}>로그아웃</button>
         </div>

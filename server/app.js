@@ -64,7 +64,12 @@ app.use('/api', async (req, _res, next) => {
   }
 });
 
-const publicUser = (u) => u && { id: u.id, role: u.role, username: u.username, name: u.name };
+// 관리자는 DB 에서는 role 이 'teacher' 지만 is_admin 으로 구분해 앱 안에서는 'admin' 으로 다룬다.
+const normUser = (u) => u && (Number(u.is_admin) ? { ...u, role: 'admin' } : u);
+const isPending = (u) => u.role === 'teacher' && !Number(u.approved);
+const publicUser = (u) => u && { id: u.id, role: u.role, username: u.username, name: u.name, pending: isPending(u) || undefined };
+// 최고 관리자 아이디. 이 아이디로 처음 가입한 계정이 관리자가 된다 (관리자가 아직 없을 때만).
+const ADMIN_USERNAME = (process.env.ADMIN_USERNAME || 'minjun0220').toLowerCase();
 const COUNT = (sql) => `CAST((${sql}) AS INTEGER)`;
 
 function setSession(req, res, user) {
@@ -82,7 +87,7 @@ async function currentUser(req) {
   if (!token) return null;
   try {
     const { uid } = jwt.verify(token, SECRET);
-    return (await req.db.get('SELECT * FROM users WHERE id = ?', uid)) || null;
+    return normUser(await req.db.get('SELECT * FROM users WHERE id = ?', uid)) || null;
   } catch {
     return null;
   }
@@ -91,7 +96,13 @@ async function currentUser(req) {
 async function auth(req, _res, next) {
   const user = await currentUser(req);
   if (!user) throw new HttpError(401, '로그인이 필요합니다.');
+  if (isPending(user)) throw new HttpError(403, '관리자 승인을 기다리고 있어요. 승인되면 사용할 수 있어요.');
   req.user = user;
+  next();
+}
+
+function adminOnly(req, _res, next) {
+  if (req.user.role !== 'admin') throw new HttpError(403, '관리자만 할 수 있습니다.');
   next();
 }
 
@@ -139,16 +150,18 @@ routes.post('/auth/signup', async (req, res) => {
     throw new HttpError(409, '이미 사용 중인 아이디입니다.');
   }
   const hash = await bcrypt.hash(password, 10);
-  const user = await req.db.get(
-    'INSERT INTO users (role, username, password_hash, name) VALUES (?, ?, ?, ?) RETURNING *',
-    role, username, hash, name,
-  );
+  const makeAdmin = username.toLowerCase() === ADMIN_USERNAME && !(await req.db.get('SELECT 1 AS x FROM users WHERE is_admin = 1'));
+  // 새 강사 계정은 관리자 승인 후에 쓸 수 있다. 학생은 바로 사용.
+  const user = normUser(await req.db.get(
+    'INSERT INTO users (role, username, password_hash, name, is_admin, approved) VALUES (?, ?, ?, ?, ?, ?) RETURNING *',
+    makeAdmin ? 'teacher' : role, username, hash, name, makeAdmin ? 1 : 0, makeAdmin || role === 'student' ? 1 : 0,
+  ));
   setSession(req, res, user);
   res.json({ user: publicUser(user) });
 });
 
 routes.post('/auth/login', async (req, res) => {
-  const user = await req.db.get('SELECT * FROM users WHERE lower(username) = lower(?)', str(req.body.username, 40).trim());
+  const user = normUser(await req.db.get('SELECT * FROM users WHERE lower(username) = lower(?)', str(req.body.username, 40).trim()));
   if (!user || !(await bcrypt.compare(str(req.body.password, 200), user.password_hash))) {
     throw new HttpError(401, '아이디 또는 비밀번호가 올바르지 않습니다.');
   }
@@ -195,7 +208,7 @@ routes.get('/links', auth, async (req, res) => {
 routes.post('/links', auth, async (req, res) => {
   if (req.user.role !== 'student') throw new HttpError(403, '학생 계정만 강사에게 요청할 수 있습니다.');
   const teacher = await req.db.get(
-    "SELECT * FROM users WHERE lower(username) = lower(?) AND role = 'teacher'",
+    "SELECT * FROM users WHERE lower(username) = lower(?) AND role = 'teacher' AND is_admin = 0 AND approved = 1",
     str(req.body.teacherUsername, 40).trim(),
   );
   if (!teacher) throw new HttpError(404, '해당 아이디의 강사를 찾을 수 없습니다.');
@@ -598,6 +611,51 @@ routes.put('/translate', auth, teacherOnly, async (req, res) => {
   const target = str(req.body.target, 2000).trim();
   if (!source || !target) throw new HttpError(400, '번역 내용을 입력하세요.');
   await saveTranslation(source, target);
+  res.json({ ok: true });
+});
+
+// ---------- 관리자 ----------
+routes.get('/admin/users', auth, adminOnly, async (req, res) => {
+  const [users, links] = await Promise.all([
+    req.db.all('SELECT id, role, username, name, approved, created_at FROM users WHERE is_admin = 0 ORDER BY created_at DESC, id DESC'),
+    req.db.all(`SELECT l.id, l.teacher_id, l.student_id, l.status, l.created_at, l.accepted_at, ${linkCounts('l', false)},
+      ${COUNT('SELECT COUNT(*) FROM mock_attempts m WHERE m.link_id = l.id')} AS mock_count
+      FROM links l WHERE l.status <> 'rejected'`),
+  ]);
+  const byId = new Map(users.map((u) => [u.id, u]));
+  const teachers = users.filter((u) => u.role === 'teacher').map((t) => ({
+    ...t,
+    approved: !!Number(t.approved),
+    students: links.filter((l) => l.teacher_id === t.id && byId.has(l.student_id)).map((l) => {
+      const s = byId.get(l.student_id);
+      return { id: s.id, username: s.username, name: s.name, link: l };
+    }),
+  }));
+  const students = users.filter((u) => u.role === 'student').map((s) => ({
+    ...s,
+    teachers: links.filter((l) => l.student_id === s.id && byId.has(l.teacher_id)).map((l) => {
+      const t = byId.get(l.teacher_id);
+      return { id: t.id, name: t.name, username: t.username, status: l.status };
+    }),
+  }));
+  res.json({ teachers, students });
+});
+
+routes.post('/admin/users/:id/approve', auth, adminOnly, async (req, res) => {
+  const u = await req.db.get("UPDATE users SET approved = 1 WHERE id = ? AND role = 'teacher' AND is_admin = 0 RETURNING id", Number(req.params.id) || 0);
+  if (!u) throw new HttpError(404, '강사 계정을 찾을 수 없습니다.');
+  res.json({ ok: true });
+});
+
+// 계정 삭제: 연결된 학생 공간·스크립트·응시 기록도 함께 지워진다.
+routes.delete('/admin/users/:id', auth, adminOnly, async (req, res) => {
+  const u = await req.db.get('SELECT * FROM users WHERE id = ?', Number(req.params.id) || 0);
+  if (!u) throw new HttpError(404, '계정을 찾을 수 없습니다.');
+  if (Number(u.is_admin)) throw new HttpError(400, '관리자 계정은 삭제할 수 없습니다.');
+  await req.db.tx(async (q) => {
+    await q.run('DELETE FROM ai_usage WHERE user_id = ?', u.id);
+    await q.run('DELETE FROM users WHERE id = ?', u.id);
+  });
   res.json({ ok: true });
 });
 
