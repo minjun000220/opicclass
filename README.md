@@ -84,15 +84,18 @@ npm run dev:client   # Vite :5173 (/api 요청을 :3000으로 넘김)
 
 ### AI 기능 (선택, OpenAI)
 
+**지금은 꺼져 있습니다.** `OPENAI_API_KEY` 가 있어도 `AI_ENABLED=1` 을 함께 넣어야 켜집니다.
+
 | 이름 | 설명 |
 | --- | --- |
-| `OPENAI_API_KEY` | 있으면 AI 기능이 켜집니다: 모의고사 AI 채점·예상 등급, AI 받아 적기(Whisper), 강사용 스크립트 문법 검사·예상 등급. (`OPEN_AI_KEY` 도 인식) |
+| `AI_ENABLED` | `1` 일 때만 AI 기능을 켭니다 (기본: 꺼짐) |
+| `OPENAI_API_KEY` | `AI_ENABLED=1` 과 함께 있으면 AI 기능이 켜집니다: 모의고사 AI 채점·예상 등급, AI 받아 적기(Whisper), 강사용 스크립트 문법 검사·예상 등급. (`OPEN_AI_KEY` 도 인식) |
 | `OPENAI_MODEL` | 채점·문법 검사 모델 (기본 `gpt-4.1-mini`) |
 | `OPENAI_STT_MODEL` | 받아 적기 모델 (기본 `whisper-1`) |
 | `OPENAI_BASE_URL` | OpenAI 호환 API 주소 (기본 `https://api.openai.com/v1`) |
 | `AI_LIMIT_STT` / `AI_LIMIT_GRADE` / `AI_LIMIT_CHECK` | 사용자 1명의 하루 사용 한도 (기본 300 / 15 / 200) |
 
-키는 서버에서만 쓰고 브라우저에는 보내지 않습니다. 키가 없으면 AI 버튼이 나타나지 않고 기존 방식(브라우저 음성 인식, 글자 수 기반 예상 등급)을 그대로 씁니다.
+키는 서버에서만 쓰고 브라우저에는 보내지 않습니다. AI 가 꺼져 있으면 AI 버튼이 나타나지 않고 기존 방식(브라우저 음성 인식, 글자 수 기반 예상 등급)을 그대로 씁니다.
 
 번역 키가 없으면 무료 번역 API(MyMemory)를 씁니다. 하루 사용량 제한이 있습니다. 번역 결과는 DB에 캐시되므로 같은 문장은 다시 요청하지 않습니다.
 

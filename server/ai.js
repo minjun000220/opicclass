@@ -10,7 +10,9 @@ const BASE = () => (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').
 const CHAT_MODEL = () => process.env.OPENAI_MODEL || 'gpt-4.1-mini';
 const STT_MODEL = () => process.env.OPENAI_STT_MODEL || 'whisper-1';
 
-export const aiEnabled = () => !!KEY();
+// AI 기능은 기본으로 꺼져 있다. 다시 쓰려면 AI_ENABLED=1 과 OPENAI_API_KEY 를 함께 설정한다.
+// 꺼져 있으면 AI 버튼이 나타나지 않고 기존 방식(브라우저 음성 인식, 답변 길이 참고 등급)을 쓴다.
+export const aiEnabled = () => process.env.AI_ENABLED === '1' && !!KEY();
 
 export class AiError extends Error {
   constructor(status, message) {
@@ -20,7 +22,7 @@ export class AiError extends Error {
 }
 
 async function openai(path, init) {
-  if (!KEY()) throw new AiError(503, 'AI 기능이 꺼져 있어요. 서버에 OPENAI_API_KEY 를 설정해 주세요.');
+  if (!aiEnabled()) throw new AiError(503, 'AI 기능이 꺼져 있어요.');
   let res;
   try {
     res = await fetch(`${BASE()}${path}`, {
