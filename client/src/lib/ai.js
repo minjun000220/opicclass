@@ -1,15 +1,25 @@
 import { useEffect, useState } from 'react';
 import { api } from './api.js';
 
-// 서버에 OpenAI 키가 있는지 (한 번만 물어본다)
-let statusPromise = null;
+// 서버에서 AI 기능이 켜져 있는지. 화면을 열 때마다 다시 물어본다
+// (오래 열어 둔 앱이 예전 상태를 계속 쓰지 않도록).
+const OFF = { chat: false, stt: false };
+let current = OFF;
+const listeners = new Set();
+const setStatus = (s) => { current = s; listeners.forEach((fn) => fn(s)); };
 export function getAiStatus() {
-  if (!statusPromise) statusPromise = api.get('/api/ai/status').catch(() => ({ chat: false, stt: false }));
-  return statusPromise;
+  return api.get('/api/ai/status').then((d) => { setStatus({ chat: !!d.chat, stt: !!d.stt }); return current; }).catch(() => current);
 }
+// 서버가 "AI 꺼짐"이라고 하면 바로 기존 방식(브라우저 음성 인식)으로 돌아간다.
+export function aiOff() { setStatus(OFF); }
 export function useAi() {
-  const [s, setS] = useState({ chat: false, stt: false, loaded: false });
-  useEffect(() => { getAiStatus().then((d) => setS({ ...d, loaded: true })); }, []);
+  const [s, setS] = useState({ ...current, loaded: false });
+  useEffect(() => {
+    const fn = (x) => setS({ ...x, loaded: true });
+    listeners.add(fn);
+    getAiStatus().then(fn);
+    return () => listeners.delete(fn);
+  }, []);
   return s;
 }
 
@@ -52,6 +62,10 @@ export async function transcribeBlob(blob, hint = '') {
     credentials: 'same-origin',
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 503) {
+    aiOff();
+    throw new Error('AI 받아 적기가 꺼져 있어서 브라우저 음성 인식으로 바꿨어요. 마이크 버튼을 눌러 다시 말해 주세요.');
+  }
   if (!res.ok) throw new Error(data.error || `받아 적기 실패 (${res.status})`);
   return data.text || '';
 }

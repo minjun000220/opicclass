@@ -183,7 +183,7 @@ function Practice({ q, isTeacher, onSaved }) {
     try {
       evaluate(await transcribeBlob(blob, q.script));
     } catch (e) {
-      setMsg(`${e.message}${hasSR ? ' (잠시 뒤 다시 시도해 주세요)' : ''}`);
+      setMsg(e.message);
     } finally {
       setTranscribing(false);
     }
@@ -310,7 +310,7 @@ function Practice({ q, isTeacher, onSaved }) {
           ? <p className="live rec">● 녹음 중 {fmtSec(recSec)} · 다 말했으면 버튼을 눌러 주세요</p>
           : <p className="live">{interim || '듣고 있어요… 외운 대로 말해 보세요.'}</p>)}
         {transcribing && <p className="live ai">✨ AI가 받아 적는 중…</p>}
-        {typing && (
+        {(typing || !voiceOK) && (
           <div className="pr-typing">
             {!voiceOK && <p className="muted small">이 브라우저는 음성 인식을 지원하지 않아요. 외운 내용을 타이핑해서 빠진 곳을 확인하세요. (Chrome·Edge·Safari에서는 말로 확인할 수 있어요)</p>}
             <textarea rows={5} value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="외운 스크립트를 적어 보세요." />
