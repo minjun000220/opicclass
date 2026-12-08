@@ -744,3 +744,4 @@ label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-w
   .prof-report, .prof-report * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .pr-box, .pr-comp-row, .pr-err tr { break-inside: avoid; }
 }
+.by-student { font-size: 11px; font-weight: 700; color: #c2255c; background: #fff0f6; border: 1px solid #fcc2d7; padding: 1px 7px; border-radius: 999px; white-space: nowrap; }

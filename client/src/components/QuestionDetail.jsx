@@ -12,7 +12,7 @@ export default function QuestionDetail({ question, isTeacher, onClose, onSaved, 
   const q = question;
   const qSpeaker = useSpeaker();
   const [hideText, setHideText] = useState(() => localStorage.getItem('oig.hideQ') === '1');
-  const [mode, setMode] = useState(isTeacher && !q.script.trim() ? 'edit' : 'read');
+  const [mode, setMode] = useState(!q.script.trim() ? 'edit' : 'read');
   const [editMeta, setEditMeta] = useState(false);
   const [meta, setMeta] = useState({ qtype: q.qtype, text: q.text, ko: q.ko || '' });
   const [draft, setDraft] = useState({ script: q.script, memo: q.memo });
@@ -104,6 +104,7 @@ export default function QuestionDetail({ question, isTeacher, onClose, onSaved, 
         <div className="qitem-badges">
           <TypeBadge type={q.qtype} />
           {isTeacher && q.ai_grade && <span className="ai-grade" title="AI 예상 등급 (이 스크립트를 유창하게 말했을 때)">예상 {q.ai_grade}</span>}
+          {isTeacher && q.script_by === 'student' && <span className="by-student" title="학생이 스크립트를 고쳤어요. 선생님이 고치면 표시가 사라져요.">학생 수정</span>}
         </div>
         <span className="grow" />
         {isTeacher && (
@@ -151,7 +152,7 @@ export default function QuestionDetail({ question, isTeacher, onClose, onSaved, 
 
       <div className="script-head">
         <h3>스크립트</h3>
-        {isTeacher && (
+        {(
           <div className="seg mini">
             <button className={mode === 'read' ? 'on' : ''} onClick={() => setMode('read')}>읽기</button>
             <button className={mode === 'edit' ? 'on' : ''} onClick={() => setMode('edit')}>편집</button>
@@ -161,7 +162,7 @@ export default function QuestionDetail({ question, isTeacher, onClose, onSaved, 
         {isTeacher && ai.chat && draft.script.trim() && (
           <button className="btn soft xs ai-btn" disabled={checking} onClick={runCheck}>{checking ? '검사 중…' : '✨ 문법 검사 · 예상 등급'}</button>
         )}
-        {isTeacher && mode === 'edit' && (
+        {mode === 'edit' && (
           <span className={`save-state ${saveState}`}>
             {{ saved: '저장됨', saving: '저장 중…', dirty: '입력 중…', error: '저장 실패' }[saveState]}
           </span>
@@ -207,7 +208,7 @@ export default function QuestionDetail({ question, isTeacher, onClose, onSaved, 
         </div>
       )}
 
-      {isTeacher && mode === 'edit' ? (
+      {mode === 'edit' ? (
         <div className="editor">
           <textarea
             className="script-input"
@@ -217,8 +218,17 @@ export default function QuestionDetail({ question, isTeacher, onClose, onSaved, 
             onChange={change('script')}
           />
           <div className="editor-foot muted small">{wordCount(draft.script)} words · 약 {Math.max(1, Math.round(wordCount(draft.script) / 130 * 60))}초 분량</div>
-          <label className="memo-label">메모 / 핵심 표현 (학생에게도 보여요)</label>
-          <textarea rows={3} placeholder="예: 시제 주의! / 필러 표현: To be honest, ..." value={draft.memo} onChange={change('memo')} />
+          {isTeacher ? (
+            <>
+              <label className="memo-label">메모 / 핵심 표현 (학생에게도 보여요)</label>
+              <textarea rows={3} placeholder="예: 시제 주의! / 필러 표현: To be honest, ..." value={draft.memo} onChange={change('memo')} />
+            </>
+          ) : (
+            <>
+              <p className="muted small">고친 내용은 자동으로 저장되고 선생님께도 보여요.</p>
+              {draft.memo.trim() && <div className="memo"><b>메모 · 핵심 표현</b><p>{draft.memo}</p></div>}
+            </>
+          )}
         </div>
       ) : (
         <>

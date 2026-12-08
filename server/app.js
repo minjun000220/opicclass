@@ -342,10 +342,22 @@ routes.post('/topics/:id/questions', auth, async (req, res) => {
 
 routes.patch('/questions/:id', auth, async (req, res) => {
   const { q, link } = await getQuestion(req.db, req.params.id, req.user);
-  requireTeacherOf(link, req.user);
+  // 학생은 공개된 문제의 스크립트만 고칠 수 있다.
+  if (link.teacher_id !== req.user.id) {
+    if (link.student_id !== req.user.id || !Number(q.visible)) throw new HttpError(403, '이 문제는 수정할 수 없습니다.');
+    if (typeof req.body.script !== 'string') throw new HttpError(400, '학생은 스크립트만 수정할 수 있어요.');
+    const script = str(req.body.script);
+    if (script === q.script) return res.json({ question: q });
+    const question = await req.db.get(
+      "UPDATE questions SET script = ?, ai_grade = '', script_by = 'student', updated_at = CURRENT_TIMESTAMP WHERE id = ? RETURNING *",
+      script, q.id,
+    );
+    return res.json({ question });
+  }
   const b = req.body;
+  const scriptChanged = b.script !== undefined && str(b.script) !== q.script;
   const question = await req.db.get(
-    'UPDATE questions SET qtype = ?, ko = ?, visible = ?, text = ?, script = ?, memo = ?, ai_grade = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? RETURNING *',
+    'UPDATE questions SET qtype = ?, ko = ?, visible = ?, text = ?, script = ?, memo = ?, ai_grade = ?, script_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? RETURNING *',
     b.qtype !== undefined ? qtype(b.qtype) : q.qtype,
     b.ko !== undefined ? str(b.ko, 500).trim() : q.ko,
     b.visible !== undefined ? (b.visible ? 1 : 0) : q.visible,
@@ -353,7 +365,9 @@ routes.patch('/questions/:id', auth, async (req, res) => {
     b.script !== undefined ? str(b.script) : q.script,
     b.memo !== undefined ? str(b.memo, 5000) : q.memo,
     // 스크립트가 바뀌면 이전 AI 예상 등급은 지운다.
-    b.script !== undefined && str(b.script) !== q.script ? '' : q.ai_grade || '',
+    scriptChanged ? '' : q.ai_grade || '',
+    // 강사가 스크립트를 고치면 '학생 수정' 표시는 지운다.
+    scriptChanged ? '' : q.script_by || '',
     q.id,
   );
   res.json({ question });

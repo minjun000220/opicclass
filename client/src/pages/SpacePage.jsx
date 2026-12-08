@@ -260,6 +260,7 @@ function TopicView({ topic, isTeacher, questionId, onSelect, onChanged, onDelete
                   <div className="qitem-badges">
                     <TypeBadge type={q.qtype} />
                     {isTeacher && q.ai_grade && <span className="ai-grade" title="AI 예상 등급">예상 {q.ai_grade}</span>}
+                    {isTeacher && q.script_by === 'student' && <span className="by-student" title="학생이 스크립트를 고쳤어요">학생 수정</span>}
                     {q.script.trim() ? <span className="dot done" title="스크립트 있음">스크립트 ✓</span> : <span className="dot">미작성</span>}
                     {isTeacher && <span className={`vis-label ${q.visible ? 'on' : ''}`}>{q.visible ? '학생에게 보임' : '숨김'}</span>}
                   </div>
