@@ -165,30 +165,30 @@ export function finishMock(ctx, level) {
     usedTopics.push(rp.t.key);
   }
 
-  // 14~15
+  // 14: 비교/이슈, 15(마지막): 면접관에게 질문하기 (항상 15번)
   const all = [...new Set([...ctx.pool, ...UNEXPECTED_KEYS])].map(topic).filter(Boolean);
   const of = (type, list = all) => list.flatMap((t) => t.qs.filter((q) => q.qtype === type && !DEPENDENT.test(q.text)).map((q) => ({ ...q, topic: t.title })));
   const push = (q, t) => q && qs.push({ t, q: q.text, ko: q.ko, topic: q.topic });
+  const ava = pick(of('rp_ask').filter((q) => ASK_AVA.test(q.text)));
   if (level >= 5) {
-    // 같은 주제의 비교 + 이슈를 우선
-    const both = shuffle(all.filter((t) => of('compare', [t]).some((q) => !used.has(q.text)) && of('issue', [t]).some((q) => !used.has(q.text))));
-    const preferred = both.filter((t) => !usedTopics.includes(t.key));
-    const t = preferred[0] || both[0];
-    push(pick(t ? of('compare', [t]) : of('compare')), 'compare');
-    push(pick(t ? of('issue', [t]) : of('issue')), 'issue');
+    // 레벨 5~6: 비교 또는 이슈 (아직 안 나온 주제 우선)
+    const type = Math.random() < 0.5 ? 'compare' : 'issue';
+    const fresh = all.filter((t) => !usedTopics.includes(t.key));
+    push(pick(of(type, fresh)) || pick(of(type)) || pick(of(type === 'compare' ? 'issue' : 'compare')), type);
+  } else if (level >= 3) {
+    push(pick(of('compare')), 'compare');
   } else {
-    const ava = of('rp_ask').filter((q) => ASK_AVA.test(q.text));
-    push(pick(ava), 'ask_ava');
-    push(level >= 3 ? pick(of('compare')) : pick(of('describe').filter((q) => q.topic !== '자기소개')), level >= 3 ? 'compare' : 'describe');
+    push(pick(of('describe').filter((q) => q.topic !== '자기소개')), 'describe');
   }
 
-  // 혹시 모자라면 남은 설문/돌발 묘사·경험 문제로 채운다.
+  // 혹시 모자라면 남은 설문/돌발 묘사·경험 문제로 채운다 (마지막 자리는 면접관 질문용으로 비워 둔다).
   const filler = shuffle([...of('describe'), ...of('experience')].filter((q) => q.topic !== '자기소개'));
-  while (qs.length < MOCK_TOTAL - 7) {
+  while (qs.length < MOCK_TOTAL - 7 - (ava ? 1 : 0)) {
     const q = pick(filler);
     if (!q) break;
     push(q, q.qtype);
   }
+  push(ava, 'ask_ava');
   return qs.slice(0, MOCK_TOTAL - 7);
 }
 
