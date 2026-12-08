@@ -3,7 +3,9 @@
 //  - 음성 받아 적기: Audio Transcriptions (Whisper)
 // 키는 서버에서만 쓰고 브라우저에는 절대 보내지 않는다.
 
-const KEY = () => process.env.OPENAI_API_KEY || process.env.OPEN_AI_KEY || process.env.OPENAI_KEY || '';
+// 붙여 넣을 때 딸려 온 공백·줄바꿈·따옴표·'Bearer ' 는 떼어 낸다.
+const KEY = () => (process.env.OPENAI_API_KEY || process.env.OPEN_AI_KEY || process.env.OPENAI_KEY || '')
+  .trim().replace(/^['"]|['"]$/g, '').replace(/^Bearer\s+/i, '').trim();
 const BASE = () => (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '');
 const CHAT_MODEL = () => process.env.OPENAI_MODEL || 'gpt-4.1-mini';
 const STT_MODEL = () => process.env.OPENAI_STT_MODEL || 'whisper-1';
@@ -32,7 +34,7 @@ async function openai(path, init) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const msg = data?.error?.message || `HTTP ${res.status}`;
-    if (res.status === 401) throw new AiError(502, 'OpenAI 키가 올바르지 않아요. Vercel 의 OPENAI_API_KEY 를 확인해 주세요.');
+    if (res.status === 401) throw new AiError(502, `OpenAI 키가 올바르지 않아요. Vercel 의 OPENAI_API_KEY 를 확인해 주세요. (OpenAI: ${msg.slice(0, 200)})`);
     if (res.status === 429) throw new AiError(429, 'OpenAI 사용 한도에 걸렸어요. 잠시 뒤 다시 하거나 OpenAI 결제/한도를 확인해 주세요.');
     if (res.status === 404 || /model/i.test(msg)) throw new AiError(502, `AI 모델을 쓸 수 없어요: ${msg} (OPENAI_MODEL 환경 변수로 바꿀 수 있어요)`);
     throw new AiError(502, `AI 요청 실패: ${msg}`);
