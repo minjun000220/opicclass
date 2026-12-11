@@ -1,5 +1,5 @@
 // OPIcIsGood 서비스 워커: 앱 화면을 캐시해서 빨리 열리게 한다. API(/api)는 항상 네트워크로.
-const VERSION = 'oig-v1';
+const VERSION = 'oig-v2';
 const SHELL = ['/', '/index.html', '/logo.svg', '/manifest.webmanifest', '/icons/icon-192.png'];
 
 self.addEventListener('install', (e) => {
@@ -30,8 +30,8 @@ self.addEventListener('fetch', (e) => {
     return;
   }
 
-  // 빌드 파일(/assets/이름-해시.js)은 바뀌지 않으므로 캐시 우선
-  if (url.pathname.startsWith('/assets/')) {
+  // 빌드 파일(/assets/이름-해시.js)과 음성 인식 엔진(/ort/)은 바뀌지 않으므로 캐시 우선
+  if (url.pathname.startsWith('/assets/') || url.pathname.startsWith('/ort/')) {
     e.respondWith(caches.match(req).then((hit) => hit || fetch(req).then((res) => {
       if (res.ok) { const copy = res.clone(); caches.open(VERSION).then((c) => c.put(req, copy)); }
       return res;

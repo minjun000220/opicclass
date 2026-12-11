@@ -4,7 +4,9 @@ import { speakOnce, makeRecognizer } from '../lib/speech.js';
 import { splitParagraphs } from '../lib/text.js';
 import { compare, missingPhrases, hintWord } from '@shared/compare.js';
 import { TypeBadge } from './Badges.jsx';
-import { useAi, canRecord, startRecording, transcribeBlob, fmtSec } from '../lib/ai.js';
+import { startRecording, fmtSec } from '../lib/ai.js';
+import { useStt, hasSR, transcribeWith, preloadLocal, fallbackToLocal, progressText, srText, joinHeard, collapseRepeats } from '../lib/stt.js';
+import SttSwitch from './SttSwitch.jsx';
 
 const MODES = [
   { id: 'read', label: '보면서 말하기', hint: '스크립트를 보면서 소리 내어 읽어요. 발음 점검용' },
@@ -12,7 +14,6 @@ const MODES = [
   { id: 'hidden', label: '안 보고 말하기', hint: '외운 대로 말해요. 실전 연습' },
 ];
 const MODE_LABEL = { read: '보면서', hint: '힌트', hidden: '암기' };
-const hasSR = typeof window !== 'undefined' && !!(window.SpeechRecognition || window.webkitSpeechRecognition);
 const scoreClass = (s) => (s == null ? '' : s >= 90 ? 'great' : s >= 70 ? 'good' : 'low');
 
 export default function PracticeTab({ linkId, isTeacher, studentName }) {
@@ -83,7 +84,7 @@ function Practice({ q, isTeacher, onSaved }) {
   const [interim, setInterim] = useState('');
   const [heard, setHeard] = useState('');
   const [result, setResult] = useState(null);
-  const [typing, setTyping] = useState(!hasSR);
+  const [typing, setTyping] = useState(false);
   const [typed, setTyped] = useState('');
   const [peek, setPeek] = useState(false);
   const [msg, setMsg] = useState('');
@@ -91,11 +92,13 @@ function Practice({ q, isTeacher, onSaved }) {
   const wantRef = useRef(false);
   const finalRef = useRef('');
   const interimRef = useRef('');
+  const sessionRef = useRef('');
   const stopSpeak = useRef(() => {});
-  // OpenAI 키가 있으면 녹음 → AI(Whisper)로 받아 적기 (더 정확하고, 아이폰 앱에서도 동작)
-  const ai = useAi();
-  const useWhisper = ai.stt && canRecord;
-  const voiceOK = useWhisper || hasSR;
+  // 음성 인식 방식: 브라우저 인식, 또는 녹음 → 받아 적기(기기 내장 인식 / 서버 AI)
+  const stt = useStt();
+  const useWhisper = stt.record;
+  const voiceOK = stt.mode !== 'none';
+  const [sttStatus, setSttStatus] = useState(null);
   const aiRec = useRef(null);
   const [recSec, setRecSec] = useState(0);
   const [transcribing, setTranscribing] = useState(false);
@@ -118,7 +121,7 @@ function Practice({ q, isTeacher, onSaved }) {
     const r = compare(target, text);
     setHeard(text);
     setResult(r);
-    if (!text.trim()) { setMsg('말한 내용이 인식되지 않았어요. 마이크 가까이에서 또박또박 다시 말해 보세요.'); return; }
+    if (!text.trim()) { setMsg(`말한 내용이 인식되지 않았어요. 마이크 가까이에서 또박또박 다시 말해 보세요.${stt.mode === 'browser' && stt.canSwitch ? ' 계속 안 되면 아래 "기기 내장" 인식으로 바꿔 보세요.' : ''}`); return; }
     setMsg('');
     if (!isTeacher && scope == null) {
       api.post(`/api/questions/${q.id}/practice`, { mode, score: r.score, missed: r.missed, unclear: r.unclear, total: r.total })
@@ -129,34 +132,37 @@ function Practice({ q, isTeacher, onSaved }) {
   const listenOnce = () => {
     const rec = makeRecognizer();
     recRef.current = rec;
+    // 이번 인식 세션의 결과는 매번 목록 전체에서 다시 만든다 (같은 문장이 여러 번 찍히는 것 방지).
+    const base = finalRef.current;
     rec.onresult = (e) => {
-      let tmp = '';
-      for (let k = e.resultIndex; k < e.results.length; k++) {
-        const res = e.results[k];
-        if (res.isFinal) finalRef.current = `${finalRef.current} ${res[0].transcript}`.trim();
-        else tmp += res[0].transcript;
-      }
+      const { final, interim: tmp } = srText(e.results);
+      sessionRef.current = final;
       interimRef.current = tmp;
-      setInterim(`${finalRef.current} ${tmp}`.trim());
+      setInterim(joinHeard(joinHeard(base, final), tmp));
     };
     rec.onerror = (e) => {
-      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed' || e.error === 'network' || e.error === 'language-not-supported') {
         wantRef.current = false;
-        setMsg('마이크 권한이 꺼져 있어요. 브라우저 설정에서 이 사이트의 마이크를 허용하거나, 타이핑으로 확인해 주세요.');
+        // 이 기기에서 브라우저 인식이 안 되면 기기 내장 인식으로 바꾼다.
+        if (e.error !== 'not-allowed' && fallbackToLocal()) {
+          setMsg('이 기기에서는 브라우저 음성 인식이 안 돼서 기기 내장 인식으로 바꿨어요. 마이크 버튼을 눌러 다시 말해 주세요.');
+        } else {
+          setMsg('마이크 권한이 꺼져 있어요. 브라우저(또는 휴대폰 설정)에서 이 사이트의 마이크를 허용하거나, 타이핑으로 확인해 주세요.');
+        }
       }
     };
     // 말을 잠깐 멈추면 인식이 끝나 버리는 브라우저가 있어서, 멈춤 버튼을 누를 때까지 다시 켠다.
     rec.onend = () => {
+      finalRef.current = joinHeard(joinHeard(base, sessionRef.current), interimRef.current);
+      sessionRef.current = '';
+      interimRef.current = '';
       if (wantRef.current) {
-        if (interimRef.current) { finalRef.current = `${finalRef.current} ${interimRef.current}`.trim(); interimRef.current = ''; }
         try { listenOnce(); } catch { wantRef.current = false; }
         return;
       }
       setListening(false);
-      const text = `${finalRef.current} ${interimRef.current}`.trim();
-      interimRef.current = '';
       setInterim('');
-      evaluate(text);
+      evaluate(collapseRepeats(finalRef.current));
     };
     rec.start();
   };
@@ -169,6 +175,8 @@ function Practice({ q, isTeacher, onSaved }) {
     try {
       aiRec.current = await startRecording();
       setListening(true);
+      // 기기 내장 인식: 말하는 동안 모델을 미리 불러 둔다.
+      if (stt.mode === 'local') preloadLocal(setSttStatus);
     } catch {
       setMsg('마이크를 켜지 못했어요. 브라우저 설정에서 이 사이트의 마이크를 허용해 주세요.');
     }
@@ -181,11 +189,12 @@ function Practice({ q, isTeacher, onSaved }) {
     const blob = await r.stop();
     setTranscribing(true);
     try {
-      evaluate(await transcribeBlob(blob, q.script));
+      evaluate(collapseRepeats(await transcribeWith(stt.mode, blob, { hint: q.script, onProgress: setSttStatus })));
     } catch (e) {
-      setMsg(e.message);
+      setMsg(stt.mode === 'local' ? `기기 내장 인식에 실패했어요: ${e.message}` : e.message);
     } finally {
       setTranscribing(false);
+      setSttStatus(null);
     }
   };
 
@@ -194,6 +203,7 @@ function Practice({ q, isTeacher, onSaved }) {
     stopSpeak.current();
     finalRef.current = '';
     interimRef.current = '';
+    sessionRef.current = '';
     setInterim('');
     setResult(null);
     setMsg('');
@@ -304,15 +314,17 @@ function Practice({ q, isTeacher, onSaved }) {
           )}
           <button className="btn soft sm" onClick={() => say(target, 0.9)}>🔊 모범 발음 듣기</button>
           {voiceOK && <button className="btn ghost sm" onClick={() => setTyping(!typing)}>{typing ? '🎤 말로 확인' : '⌨️ 타이핑으로 확인'}</button>}
-          {useWhisper && <span className="ai-chip" title="녹음한 목소리를 AI(OpenAI Whisper)가 받아 적어요">✨ AI 받아 적기</span>}
+          {stt.mode === 'ai' && <span className="ai-chip" title="녹음한 목소리를 AI(OpenAI Whisper)가 받아 적어요">✨ AI 받아 적기</span>}
         </div>
+        {!listening && !transcribing && <SttSwitch stt={stt} />}
         {listening && (useWhisper
           ? <p className="live rec">● 녹음 중 {fmtSec(recSec)} · 다 말했으면 버튼을 눌러 주세요</p>
           : <p className="live">{interim || '듣고 있어요… 외운 대로 말해 보세요.'}</p>)}
-        {transcribing && <p className="live ai">✨ AI가 받아 적는 중…</p>}
+        {transcribing && <p className="live ai">{stt.mode === 'local' ? progressText(sttStatus) : '✨ AI가 받아 적는 중…'}</p>}
+        {listening && sttStatus?.type === 'progress' && <p className="muted small">{progressText(sttStatus)}</p>}
         {(typing || !voiceOK) && (
           <div className="pr-typing">
-            {!voiceOK && <p className="muted small">이 브라우저는 음성 인식을 지원하지 않아요. 외운 내용을 타이핑해서 빠진 곳을 확인하세요. (Chrome·Edge·Safari에서는 말로 확인할 수 있어요)</p>}
+            {!voiceOK && <p className="muted small">이 브라우저는 음성 인식·녹음을 지원하지 않아요. 외운 내용을 타이핑해서 빠진 곳을 확인하세요. (Chrome·Safari 최신 버전에서는 말로 확인할 수 있어요)</p>}
             <textarea rows={5} value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="외운 스크립트를 적어 보세요." />
             <button className="btn primary sm" disabled={!typed.trim()} onClick={() => evaluate(typed)}>확인하기</button>
           </div>

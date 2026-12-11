@@ -5,7 +5,9 @@ import { speakOnce, makeRecognizer, speechSupported } from '../lib/speech.js';
 import { startMock, finishMock, roughGrade, examLength, MOCK_TOTAL, MOCK_SECONDS, MOCK_TYPE_LABEL, GRADES } from '@shared/mock.js';
 import { SELF_ASSESSMENT, MULTI_PART_IDS, findOption } from '@shared/survey.js';
 import { hasPastQuestions } from '@shared/bank.js';
-import { useAi, canRecord, startRecording, transcribeBlob } from '../lib/ai.js';
+import { useAi, startRecording } from '../lib/ai.js';
+import { useStt, transcribeWith, preloadLocal, fallbackToLocal, progressText, srText, joinHeard, collapseRepeats } from '../lib/stt.js';
+import SttSwitch from './SttSwitch.jsx';
 
 const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.max(0, s) % 60).padStart(2, '0')}`;
 const wc = (t) => (t.match(/[A-Za-z']+/g) || []).length;
@@ -229,9 +231,10 @@ function ExamScreen({ run, update }) {
   const [confirmEnd, setConfirmEnd] = useState(false);
   const recRef = useRef(null);
   const stopSpeak = useRef(() => {});
-  // OpenAI 키가 있으면 녹음 → AI 받아 적기, 없으면 브라우저 음성 인식
-  const ai = useAi();
-  const useWhisper = ai.stt && canRecord;
+  // 음성 인식: 브라우저 인식, 또는 녹음 → 받아 적기(기기 내장 인식 / 서버 AI)
+  const stt = useStt();
+  const useWhisper = stt.record;
+  const [sttStatus, setSttStatus] = useState(null);
   const aiRec = useRef(null);
   const [transcribing, setTranscribing] = useState(0);
   const [micError, setMicError] = useState('');
@@ -276,12 +279,13 @@ function ExamScreen({ run, update }) {
     const blob = await r.stop();
     setTranscribing((n) => n + 1);
     try {
-      const text = await transcribeBlob(blob);
+      const text = collapseRepeats(await transcribeWith(stt.mode, blob, { onProgress: setSttStatus }));
       if (text) update((st) => { const answers = [...st.answers]; answers[r.idx] = `${answers[r.idx].trim()} ${text}`.trim(); return { answers }; });
     } catch (e) {
-      setMicError(e.message);
+      setMicError(stt.mode === 'local' ? `기기 내장 인식에 실패했어요: ${e.message}` : e.message);
     } finally {
       setTranscribing((n) => n - 1);
+      setSttStatus(null);
     }
   };
   const stopListening = () => { if (aiRec.current) stopWhisper(); else recRef.current?.stop(); };
@@ -293,6 +297,7 @@ function ExamScreen({ run, update }) {
       try {
         aiRec.current = { ...(await startRecording()), idx: run.i };
         setListening(true);
+        if (stt.mode === 'local') preloadLocal(setSttStatus);
       } catch {
         setMicError('마이크를 켜지 못했어요. 브라우저 설정에서 마이크를 허용해 주세요.');
       }
@@ -301,17 +306,27 @@ function ExamScreen({ run, update }) {
     const rec = makeRecognizer();
     if (!rec) return;
     recRef.current = rec;
+    // 말하기 시작할 때의 답변에, 이번 인식 결과(목록 전체에서 다시 만든 것)를 이어 붙인다.
+    // 같은 문장이 여러 번 찍히지 않게 결과를 매번 새로 만든다.
+    const idx = run.i;
+    const base = run.answers[idx];
+    let final = '';
+    const put = (text) => update((r) => { const answers = [...r.answers]; answers[idx] = joinHeard(base, text); return { answers }; });
     rec.onresult = (e) => {
-      let interim = '';
-      for (let k = e.resultIndex; k < e.results.length; k++) {
-        const res = e.results[k];
-        if (res.isFinal) update((r) => { const answers = [...r.answers]; answers[r.i] = `${answers[r.i].trim()} ${res[0].transcript.trim()}`.trim(); return { answers }; });
-        else interim += res[0].transcript;
-      }
-      setPartial(interim);
+      const r = srText(e.results);
+      if (r.final !== final) { final = r.final; put(final); }
+      setPartial(r.interim);
     };
-    rec.onend = () => { setListening(false); setPartial(''); };
-    rec.onerror = () => { setListening(false); setPartial(''); };
+    rec.onend = () => { setListening(false); setPartial(''); if (final) put(collapseRepeats(final)); };
+    rec.onerror = (e) => {
+      setListening(false);
+      setPartial('');
+      if (['service-not-allowed', 'network', 'language-not-supported'].includes(e.error) && fallbackToLocal()) {
+        setMicError('이 기기에서는 브라우저 음성 인식이 안 돼서 기기 내장 인식으로 바꿨어요. 다시 눌러 말해 주세요.');
+      } else if (e.error === 'not-allowed') {
+        setMicError('마이크 권한이 꺼져 있어요. 휴대폰·브라우저 설정에서 이 사이트의 마이크를 허용해 주세요.');
+      }
+    };
     rec.start();
     setListening(true);
   };
@@ -334,7 +349,7 @@ function ExamScreen({ run, update }) {
   const toggleQ = () => update((r) => ({ showQ: !(r.showQ ?? r.mode === 'practice'), shown: r.shown.map(() => false) }));
   const toggleA = () => update((r) => { const v = !(r.showA ?? true); localStorage.setItem('oig.mock.showA', v ? '1' : '0'); return { showA: v }; });
   const answer = run.answers[run.i];
-  const hasMic = useWhisper || !!(typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition));
+  const hasMic = stt.mode !== 'none';
 
   return (
     <div className="exam">
@@ -389,10 +404,15 @@ function ExamScreen({ run, update }) {
                 {listening ? (useWhisper ? '● 녹음 중… 눌러서 멈춤' : '듣는 중… 눌러서 멈춤') : '말로 답하기'}
               </button>
               <span className="muted small">
-                {transcribing > 0 ? '✨ AI가 받아 적는 중…' : useWhisper ? '✨ 다 말하고 멈추면 AI가 받아 적어요.' : '말하면 아래에 영어로 받아 적어요.'}
+                {transcribing > 0
+                  ? (stt.mode === 'local' ? progressText(sttStatus) : '✨ AI가 받아 적는 중…')
+                  : listening && sttStatus?.type === 'progress' ? progressText(sttStatus)
+                    : stt.mode === 'local' ? '다 말하고 멈추면 휴대폰이 받아 적어요.'
+                      : useWhisper ? '✨ 다 말하고 멈추면 AI가 받아 적어요.' : '말하면 아래에 영어로 받아 적어요.'}
               </span>
             </div>
           )}
+          {hasMic && !listening && !transcribing && stt.canSwitch && <SttSwitch stt={stt} />}
           {micError && <p className="error small">{micError}</p>}
           {partial && showA && <p className="partial">{partial}</p>}
           <div className={`answer-box ${showA ? '' : 'masked'}`}>

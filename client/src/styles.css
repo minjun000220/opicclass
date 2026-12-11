@@ -770,3 +770,5 @@ label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-w
 .pending-card h2 { margin: 0; }
 .pending-icon { font-size: 44px; }
 @media (max-width: 640px) { .ai-students { margin-left: 0; } .admin-stats div { min-width: 56px; padding: 6px 10px; } }
+.stt-switch { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.stt-note { margin: 10px 0 0; }
