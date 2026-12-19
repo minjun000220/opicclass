@@ -4,15 +4,33 @@
 // 키는 서버에서만 쓰고 브라우저에는 절대 보내지 않는다.
 
 // 붙여 넣을 때 딸려 온 공백·줄바꿈·따옴표·'Bearer ' 는 떼어 낸다.
-const KEY = () => (process.env.OPENAI_API_KEY || process.env.OPEN_AI_KEY || process.env.OPENAI_KEY || '')
-  .trim().replace(/^['"]|['"]$/g, '').replace(/^Bearer\s+/i, '').trim();
-const BASE = () => (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '');
-const CHAT_MODEL = () => process.env.OPENAI_MODEL || 'gpt-4.1-mini';
-const STT_MODEL = () => process.env.OPENAI_STT_MODEL || 'whisper-1';
+const clean = (v) => String(v || '').trim().replace(/^['"]|['"]$/g, '').replace(/^Bearer\s+/i, '').trim();
 
-// AI 기능은 기본으로 꺼져 있다. 다시 쓰려면 AI_ENABLED=1 과 OPENAI_API_KEY 를 함께 설정한다.
+// 아벤어학원 레벨테스트 사이트의 AI 를 빌려 쓰기 (권장, OpenAI 키 필요 없음)
+//   AI_PROXY_URL = 레벨테스트 사이트 주소 (예: https://xxx.vercel.app)
+//   AI_PROXY_KEY = 그 사이트 PARTNER_API_KEYS 에 등록한 이 사이트용 키
+const PROXY_URL = () => clean(process.env.AI_PROXY_URL).replace(/\/+$/, '');
+const PROXY_KEY = () => clean(process.env.AI_PROXY_KEY);
+const useProxy = () => !!(PROXY_URL() && PROXY_KEY());
+
+const KEY = () => (useProxy() ? PROXY_KEY() : clean(process.env.OPENAI_API_KEY || process.env.OPEN_AI_KEY || process.env.OPENAI_KEY));
+const BASE = () => {
+  if (useProxy()) return /\/v1$/.test(PROXY_URL()) ? PROXY_URL() : `${PROXY_URL()}/api/partner/v1`;
+  return (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '');
+};
+const CHAT_MODEL = () => process.env.OPENAI_MODEL || 'gpt-4.1-mini';
+// 레벨테스트 사이트를 쓰면 더 정확한 gpt-4o-transcribe 를 먼저 쓰고, 실패하면 그쪽에서 whisper-1 로 다시 한다.
+const STT_MODEL = () => process.env.OPENAI_STT_MODEL || (useProxy() ? 'gpt-4o-transcribe' : 'whisper-1');
+
+// AI 기능 켜기:
+//  - AI_PROXY_URL + AI_PROXY_KEY 가 있으면 자동으로 켜진다 (AI_ENABLED=0 이면 끔)
+//  - OpenAI 를 직접 쓸 때는 AI_ENABLED=1 과 OPENAI_API_KEY 를 함께 설정한다.
 // 꺼져 있으면 AI 버튼이 나타나지 않고 기존 방식(브라우저 음성 인식, 답변 길이 참고 등급)을 쓴다.
-export const aiEnabled = () => process.env.AI_ENABLED === '1' && !!KEY();
+export const aiEnabled = () => {
+  if (process.env.AI_ENABLED === '0') return false;
+  if (useProxy()) return true;
+  return process.env.AI_ENABLED === '1' && !!KEY();
+};
 
 export class AiError extends Error {
   constructor(status, message) {
@@ -36,8 +54,12 @@ async function openai(path, init) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const msg = data?.error?.message || `HTTP ${res.status}`;
-    if (res.status === 401) throw new AiError(502, `OpenAI 키가 올바르지 않아요. Vercel 의 OPENAI_API_KEY 를 확인해 주세요. (OpenAI: ${msg.slice(0, 200)})`);
-    if (res.status === 429) throw new AiError(429, 'OpenAI 사용 한도에 걸렸어요. 잠시 뒤 다시 하거나 OpenAI 결제/한도를 확인해 주세요.');
+    if (res.status === 401) {
+      throw new AiError(502, useProxy()
+        ? `AI_PROXY_KEY 가 레벨테스트 사이트에 등록된 키와 달라요. 두 사이트의 환경 변수를 확인해 주세요. (${msg.slice(0, 200)})`
+        : `OpenAI 키가 올바르지 않아요. Vercel 의 OPENAI_API_KEY 를 확인해 주세요. (OpenAI: ${msg.slice(0, 200)})`);
+    }
+    if (res.status === 429) throw new AiError(429, useProxy() ? 'AI 사용량이 많아 잠시 막혔어요. 잠시 뒤 다시 해 주세요.' : 'OpenAI 사용 한도에 걸렸어요. 잠시 뒤 다시 하거나 OpenAI 결제/한도를 확인해 주세요.');
     if (res.status === 404 || /model/i.test(msg)) throw new AiError(502, `AI 모델을 쓸 수 없어요: ${msg} (OPENAI_MODEL 환경 변수로 바꿀 수 있어요)`);
     throw new AiError(502, `AI 요청 실패: ${msg}`);
   }
