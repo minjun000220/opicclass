@@ -88,16 +88,25 @@ npm run dev:client   # Vite :5173 (/api 요청을 :3000으로 넘김)
 | `DEEPL_API_KEY` | 있으면 DeepL로 번역합니다. 번역 품질이 가장 좋습니다. |
 | `GOOGLE_TRANSLATE_API_KEY` | 있으면 Google 번역을 씁니다. |
 
-### AI 기능 (선택, OpenAI)
+### AI 기능 (선택)
 
-**지금은 꺼져 있습니다.** `OPENAI_API_KEY` 가 있어도 `AI_ENABLED=1` 을 함께 넣어야 켜집니다.
+AI 기능: 모의고사 AI 채점·예상 등급, AI 받아 적기, 강사용 스크립트 문법 검사·예상 등급.
+
+**방법 1 (권장): 아벤어학원 레벨테스트 사이트의 AI 를 빌려 쓰기.** OpenAI 키가 필요 없고, 아래 두 개만 넣으면 바로 켜집니다.
 
 | 이름 | 설명 |
 | --- | --- |
-| `AI_ENABLED` | `1` 일 때만 AI 기능을 켭니다 (기본: 꺼짐) |
+| `AI_PROXY_URL` | 레벨테스트 사이트 주소 (예: `https://xxx.vercel.app`) |
+| `AI_PROXY_KEY` | 레벨테스트 사이트의 `PARTNER_API_KEYS` 에 등록한 이 사이트용 키 |
+
+**방법 2: OpenAI 를 직접 쓰기.** `OPENAI_API_KEY` 와 `AI_ENABLED=1` 을 함께 넣어야 켜집니다.
+
+| 이름 | 설명 |
+| --- | --- |
+| `AI_ENABLED` | `1` 이면 OpenAI 직접 사용을 켭니다. `0` 이면 방법 1 이 설정돼 있어도 AI 를 끕니다 |
 | `OPENAI_API_KEY` | `AI_ENABLED=1` 과 함께 있으면 AI 기능이 켜집니다: 모의고사 AI 채점·예상 등급, AI 받아 적기(Whisper), 강사용 스크립트 문법 검사·예상 등급. (`OPEN_AI_KEY` 도 인식) |
 | `OPENAI_MODEL` | 채점·문법 검사 모델 (기본 `gpt-4.1-mini`) |
-| `OPENAI_STT_MODEL` | 받아 적기 모델 (기본 `whisper-1`) |
+| `OPENAI_STT_MODEL` | 받아 적기 모델 (기본: 방법 1 은 `gpt-4o-transcribe`, 방법 2 는 `whisper-1`) |
 | `OPENAI_BASE_URL` | OpenAI 호환 API 주소 (기본 `https://api.openai.com/v1`) |
 | `AI_LIMIT_STT` / `AI_LIMIT_GRADE` / `AI_LIMIT_CHECK` | 사용자 1명의 하루 사용 한도 (기본 300 / 15 / 200) |
 
