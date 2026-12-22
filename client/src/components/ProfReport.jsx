@@ -46,6 +46,7 @@ export default function ProfReport({ ai, name, date, mode, reportRef }) {
           <div className="pr-badge"><span>{ai.grade}</span></div>
           <small>Expected Level</small>
           <strong>{LEVEL_NAME[ai.grade] || ai.grade}</strong>
+          {typeof ai.score === 'number' && <small>종합 점수 {ai.score.toFixed(1)} / 9</small>}
         </div>
         <div className="pr-who">
           <div><b>{name || '-'}</b><small>Recipient Name</small></div>
