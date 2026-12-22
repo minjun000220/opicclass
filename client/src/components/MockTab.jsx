@@ -543,13 +543,14 @@ function MockResult({ linkId, run, preview, studentName, update, onSaved, onClos
                 <b>Q{k + 1}</b>
                 <span className="pill">{MOCK_TYPE_LABEL[q.t]}</span>
                 {q.topic && <span className="muted small">{q.topic}</span>}
-                {it && <span className={`pill score s${it.score}`}>{it.score}/5</span>}
+                {it && <span className={`pill score s${it.score}`}>{it.level ? `${it.level} · ` : ''}{it.score}/5</span>}
                 <span className="muted small ri-meta">{wc(run.answers[k])}단어 · {fmt(run.secs[k])}</span>
               </div>
               <p className="ri-q">{q.q}</p>
               {q.ko && <p className="ko">{q.ko}</p>}
               <div className="ri-ans">{run.answers[k].trim() || <span className="muted">(답변 없음)</span>}</div>
               {it?.comment && <p className="ai-comment">✨ {it.comment}</p>}
+              {it?.cap && <p className="muted small">등급 상한 적용: {it.cap}</p>}
               {it?.better && <details className="better"><summary>AI 모범 답안 보기</summary><p>{it.better}</p></details>}
               {script && (
                 <>
@@ -623,7 +624,7 @@ function AttemptList({ linkId, attempts, isTeacher, studentName, onReload, onDel
                       const r = a.ai.items.find((x) => x.n === k + 1);
                       return (
                         <>
-                          <p className="ai-comment">✨ <b>{r.score}/5</b> · {r.comment}</p>
+                          <p className="ai-comment">✨ <b>{r.level ? `${r.level} · ` : ''}{r.score}/5</b> · {r.comment}</p>
                           {r.better && <details className="better"><summary>AI 모범 답안 보기</summary><p>{r.better}</p></details>}
                         </>
                       );
