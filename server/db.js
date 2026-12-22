@@ -87,6 +87,16 @@ CREATE TABLE IF NOT EXISTS practice_logs (
 CREATE INDEX IF NOT EXISTS idx_practice_q ON practice_logs(question_id);
 CREATE INDEX IF NOT EXISTS idx_practice_link ON practice_logs(link_id);
 
+-- 문장 연습: 학생별 문장마다 최고 점수와 연습 횟수
+CREATE TABLE IF NOT EXISTS sentence_progress (
+  link_id INTEGER NOT NULL REFERENCES links(id) ON DELETE CASCADE,
+  sid TEXT NOT NULL,
+  best INTEGER NOT NULL DEFAULT 0,
+  tries INTEGER NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (link_id, sid)
+);
+
 CREATE TABLE IF NOT EXISTS ai_usage (
   user_id INTEGER NOT NULL,
   day TEXT NOT NULL,
@@ -118,6 +128,8 @@ const MIGRATIONS = [
   // is_admin: 최고 관리자. approved: 관리자 승인 여부 (기존 계정은 모두 승인된 상태로 둔다)
   'ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0',
   'ALTER TABLE users ADD COLUMN approved INTEGER NOT NULL DEFAULT 1',
+  // sentence_enabled: 학생에게 문장 연습 열어 주기 (기본 잠금)
+  'ALTER TABLE links ADD COLUMN sentence_enabled INTEGER NOT NULL DEFAULT 0',
 ];
 
 // SQLite 는 SERIAL/TIMESTAMPTZ 대신 아래로 바꿔서 같은 스키마를 쓴다.

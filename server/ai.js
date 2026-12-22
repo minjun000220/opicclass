@@ -308,6 +308,42 @@ Return ONLY this JSON:
   };
 }
 
+// ---------- 문장 연습 피드백 ----------
+// target: 연습할 문장, heard: 학생이 말한 것을 받아 적은 글 (음성 인식이라 철자·구두점은 무시)
+// mode: 'repeat' (문장을 보고/듣고 따라 말하기) | 'ko' (한국어만 보고 영어로 말하기)
+export async function sentenceFeedback({ target, ko, level, heard, mode, topic }) {
+  const system = `You are a friendly OPIc speaking coach for Korean learners of English.
+The student practiced ONE sentence. Their speech was converted to text by speech recognition, so ignore punctuation, capitalization and obvious recognition glitches (especially romanized Korean names).
+Words that differ from the target may mean unclear pronunciation, a missed word, or a grammar mistake: say which is most likely.
+${mode === 'ko' ? 'The student only saw the Korean meaning and had to say it in English: accept any natural English sentence with the same meaning and similar level. Do NOT require the exact target wording.' : 'The student was trying to say the target sentence exactly.'}
+Target level: ${level} (IL < IM1 < IM3 < IH). Be encouraging but honest and specific. Write in natural Korean (polite 해요체), except English examples.`;
+  const user = `Topic / sentence type: ${topic}
+Korean meaning: ${ko}
+TARGET: ${target}
+STUDENT SAID (speech-to-text): ${heard}
+
+Return ONLY this JSON:
+{"score": 0-100 (meaning·grammar·completeness; 100 = perfect),
+ "summary": "한 줄 총평 (한국어)",
+ "good": "잘한 점 한 문장 (한국어, 없으면 빈 문자열)",
+ "fixes": [{"part": "학생이 말한 부분 (영어, 없으면 빠진 부분)", "fix": "고친 표현 (영어)", "why": "짧은 설명 (한국어): 발음 / 빠뜨림 / 문법 / 어순 중 무엇인지"}],
+ "pronounce": [{"word": "발음을 확인할 단어 (영어)", "tip": "발음 요령 (한국어, 한글 발음 표기 가능)"}],
+ "level_up": "같은 뜻을 한 단계 높은 등급으로 말한 영어 문장 (IH 면 비슷한 수준의 다른 표현)"}
+"fixes" and "pronounce" may be empty arrays; at most 4 items each.`;
+  const r = await chatJson(system, user, { maxTokens: 1200, temperature: 0.2 });
+  const list = (v, keys) => (Array.isArray(v) ? v : []).slice(0, 4)
+    .map((it) => Object.fromEntries(keys.map((k) => [k, s(it?.[k], 300)])))
+    .filter((it) => it[keys[0]] || it[keys[1]]);
+  return {
+    score: Math.max(0, Math.min(100, Math.round(Number(r.score) || 0))),
+    summary: s(r.summary, 400),
+    good: s(r.good, 400),
+    fixes: list(r.fixes, ['part', 'fix', 'why']),
+    pronounce: list(r.pronounce, ['word', 'tip']),
+    level_up: s(r.level_up, 400),
+  };
+}
+
 // ---------- 음성 받아 적기 ----------
 // hint: 철자를 알려 줄 단어들 (스크립트 속 한국어 이름 등). 전체 스크립트는 넣지 않는다:
 // 넣으면 학생이 빠뜨린 말까지 스크립트대로 받아 적어 버릴 수 있다.

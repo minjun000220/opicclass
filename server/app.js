@@ -8,7 +8,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getDb, DATA_DIR, DATABASE_URL, DB_REGION } from './db.js';
 import { translateSentences, saveTranslation } from './translate.js';
-import { aiEnabled, gradeMock, checkScript, transcribe } from './ai.js';
+import { aiEnabled, gradeMock, checkScript, transcribe, sentenceFeedback } from './ai.js';
+import { ALL_SENTENCE_IDS, findSentence } from '../shared/sentences.js';
 import { isKoreanWord } from '../shared/compare.js';
 import { getTopicTemplate } from '../shared/bank.js';
 import { QTYPE_IDS } from '../shared/qtypes.js';
@@ -259,7 +260,7 @@ async function spaceSummary(db, link, user) {
     FROM topics t WHERE t.link_id = ? ORDER BY t.sort, t.id`, link.id),
   ]);
   if (!isTeacherOf(link, user)) topics = topics.filter((t) => t.question_count > 0);
-  return { link: { id: link.id, created_at: link.created_at, mock_enabled: !!Number(link.mock_enabled) }, teacher: publicUser(teacher), student: publicUser(student), topics };
+  return { link: { id: link.id, created_at: link.created_at, mock_enabled: !!Number(link.mock_enabled), sentence_enabled: !!Number(link.sentence_enabled) }, teacher: publicUser(teacher), student: publicUser(student), topics };
 }
 
 routes.get('/spaces/:linkId', auth, async (req, res) => {
@@ -471,6 +472,58 @@ routes.post('/questions/:id/practice', auth, async (req, res) => {
   res.json({ ok: true });
 });
 
+// ---------- 문장 연습 ----------
+// 문장은 shared/sentences.js 에 있다. 서버는 열림 여부, 연습 기록, AI 피드백만 맡는다.
+const canUseSentences = (link, user) => link.teacher_id === user.id || Number(link.sentence_enabled);
+
+routes.put('/spaces/:linkId/sentences', auth, async (req, res) => {
+  const link = await getSpace(req.db, req.params.linkId, req.user);
+  requireTeacherOf(link, req.user);
+  await req.db.run('UPDATE links SET sentence_enabled = ? WHERE id = ?', req.body.enabled ? 1 : 0, link.id);
+  res.json({ ok: true, sentence_enabled: !!req.body.enabled });
+});
+
+routes.get('/spaces/:linkId/sentences/progress', auth, async (req, res) => {
+  const link = await getSpace(req.db, req.params.linkId, req.user);
+  if (!canUseSentences(link, req.user)) throw new HttpError(403, '선생님이 문장 연습을 열어 주어야 볼 수 있어요.');
+  const rows = await req.db.all('SELECT sid, best, tries, updated_at FROM sentence_progress WHERE link_id = ?', link.id);
+  res.json({ progress: Object.fromEntries(rows.map((r) => [r.sid, { best: Number(r.best), tries: Number(r.tries), at: r.updated_at }])) });
+});
+
+// 학생 연습 기록 (최고 점수만 남기고 횟수를 센다)
+routes.post('/spaces/:linkId/sentences/progress', auth, async (req, res) => {
+  const link = await getSpace(req.db, req.params.linkId, req.user);
+  if (link.student_id !== req.user.id) return res.json({ ok: true, skipped: true });
+  if (!Number(link.sentence_enabled)) throw new HttpError(403, '선생님이 문장 연습을 열어 주어야 해요.');
+  const sid = str(req.body.id, 60);
+  if (!ALL_SENTENCE_IDS.has(sid)) throw new HttpError(400, '없는 문장이에요.');
+  const score = Math.max(0, Math.min(100, Math.round(Number(req.body.score) || 0)));
+  await req.db.run(
+    `INSERT INTO sentence_progress (link_id, sid, best, tries) VALUES (?, ?, ?, 1)
+     ON CONFLICT (link_id, sid) DO UPDATE SET best = CASE WHEN excluded.best > sentence_progress.best THEN excluded.best ELSE sentence_progress.best END,
+       tries = sentence_progress.tries + 1, updated_at = CURRENT_TIMESTAMP`,
+    link.id, sid, score,
+  );
+  res.json({ ok: true });
+});
+
+// AI 피드백: 목표 문장과 학생이 말한 내용(받아 적은 글)을 비교해서 한국어로 알려 준다.
+routes.post('/spaces/:linkId/sentences/feedback', auth, async (req, res) => {
+  const link = await getSpace(req.db, req.params.linkId, req.user);
+  if (!canUseSentences(link, req.user)) throw new HttpError(403, '선생님이 문장 연습을 열어 주어야 해요.');
+  const s = findSentence(str(req.body.id, 60));
+  if (!s) throw new HttpError(400, '없는 문장이에요.');
+  const heard = str(req.body.heard, 2000).trim();
+  if (!heard) throw new HttpError(400, '말한 내용이 없어요.');
+  await useQuota(req.db, req.user, 'sentence');
+  const feedback = await sentenceFeedback({
+    target: s.en, ko: s.ko, level: s.level, heard,
+    mode: req.body.mode === 'ko' ? 'ko' : 'repeat',
+    topic: s.group.title,
+  });
+  res.json({ feedback });
+});
+
 // ---------- 모의고사 ----------
 // 문제는 클라이언트가 기출 은행(shared/bank.js)에서 뽑는다. 서버는 열림 여부와 응시 기록만 관리한다.
 routes.put('/spaces/:linkId/mock', auth, async (req, res) => {
@@ -525,6 +578,7 @@ const LIMITS = {
   stt: Number(process.env.AI_LIMIT_STT) || 300,
   grade: Number(process.env.AI_LIMIT_GRADE) || 15,
   check: Number(process.env.AI_LIMIT_CHECK) || 200,
+  sentence: Number(process.env.AI_LIMIT_SENTENCE) || 300,
 };
 async function useQuota(db, user, kind) {
   const day = new Date().toISOString().slice(0, 10);
@@ -534,7 +588,7 @@ async function useQuota(db, user, kind) {
     user.id, day, kind,
   );
   if (Number(row.count) > LIMITS[kind]) {
-    const label = { stt: 'AI 받아 적기', grade: 'AI 채점', check: 'AI 문법 검사' }[kind];
+    const label = { stt: 'AI 받아 적기', grade: 'AI 채점', check: 'AI 문법 검사', sentence: 'AI 문장 피드백' }[kind];
     throw new HttpError(429, `오늘 ${label} 사용 횟수(${LIMITS[kind]}회)를 다 썼어요. 내일 다시 이용해 주세요.`);
   }
 }

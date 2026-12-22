@@ -9,6 +9,7 @@ import TopicModal from '../components/TopicModal.jsx';
 import SurveyTab from '../components/SurveyTab.jsx';
 import MockTab from '../components/MockTab.jsx';
 import PracticeTab from '../components/PracticeTab.jsx';
+import SentenceTab from '../components/SentenceTab.jsx';
 
 export default function SpacePage() {
   const { linkId } = useParams();
@@ -41,12 +42,14 @@ export default function SpacePage() {
           <NavLink end to={`/space/${linkId}`}>스크립트</NavLink>
           <NavLink to={`/space/${linkId}/practice`}>암기 연습</NavLink>
           <NavLink to={`/space/${linkId}/survey`}>설문 전략</NavLink>
+          <NavLink to={`/space/${linkId}/sentences`}>{!isTeacher && !space.link.sentence_enabled ? '🔒 ' : ''}문장 연습</NavLink>
           <NavLink to={`/space/${linkId}/mock`}>{!isTeacher && !space.link.mock_enabled ? '🔒 ' : ''}모의고사</NavLink>
           <a href={`/space/${linkId}/print`} target="_blank" rel="noreferrer">PDF 정리 ↗</a>
         </nav>
       </div>
       <Routes>
         <Route path="practice" element={<PracticeTab linkId={linkId} isTeacher={isTeacher} studentName={space.student.name} />} />
+        <Route path="sentences" element={<SentenceTab linkId={linkId} space={space} isTeacher={isTeacher} reload={reload} />} />
         <Route path="mock" element={<MockTab linkId={linkId} space={space} isTeacher={isTeacher} reload={reload} />} />
         <Route path="survey" element={<SurveyTab linkId={linkId} isTeacher={isTeacher} onTopicsCreated={reload} />} />
         <Route path="*" element={<ScriptsTab space={space} isTeacher={isTeacher} reload={reload} />} />
