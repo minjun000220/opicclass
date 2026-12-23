@@ -77,7 +77,7 @@ export default function SentenceTab({ linkId, space, isTeacher, reload }) {
   }, [progress]);
 
   return (
-    <div className="sent">
+    <div className="sx">
       {isTeacher && (
         <div className={`card mock-gate ${enabled ? 'on' : ''}`}>
           <div className="grow">
@@ -103,24 +103,24 @@ export default function SentenceTab({ linkId, space, isTeacher, reload }) {
           <p className="muted">{space.teacher.name} 선생님이 열어 주시면 여기서 OPIc에 쓸 문장을 유형별·주제별로 한 문장씩 연습할 수 있어요.</p>
         </div>
       ) : (
-        <div className="sent-body">
-          <aside className="sent-side">
+        <div className="sx-body">
+          <aside className="sx-side">
             <div className="seg full">
               <button className={view === 'type' ? 'on' : ''} onClick={() => choose({ view: 'type', group: TYPE_GROUPS[0].key })}>문장 유형별</button>
               <button className={view === 'topic' ? 'on' : ''} onClick={() => choose({ view: 'topic', group: TOPIC_GROUPS[0].key })}>주제별</button>
             </div>
-            <div className="sent-levels">
+            <div className="sx-levels">
               {SENTENCE_LEVELS.map((lv) => (
                 <button key={lv} className={`lv-btn ${lv === level ? 'on' : ''}`} onClick={() => choose({ level: lv, group: group.key })} title={LEVEL_HINT[lv]}>{lv}</button>
               ))}
             </div>
-            <p className="muted small sent-lvhint">{level} · {LEVEL_HINT[level]}</p>
-            <div className="sent-groups">
+            <p className="muted small sx-lvhint">{level} · {LEVEL_HINT[level]}</p>
+            <div className="sx-groups">
               {groups.map((g) => {
                 const n = done(g);
                 const total = g.levels[level].length;
                 return (
-                  <button key={g.key} className={`sent-group ${g.key === group.key ? 'on' : ''}`} onClick={() => choose({ group: g.key })}>
+                  <button key={g.key} className={`sx-group ${g.key === group.key ? 'on' : ''}`} onClick={() => choose({ group: g.key })}>
                     <span className="sg-icon">{g.icon}</span>
                     <span className="grow">{g.title}</span>
                     <span className={`sg-count ${n === total ? 'full' : ''}`}>{n}/{total}</span>
@@ -213,38 +213,38 @@ function SentencePractice({ linkId, isTeacher, group, s, n, total, level, mode, 
   const sentScore = mode === 'ko' && fb ? fb.score : result?.score;
 
   return (
-    <section className="sent-main">
-      <div className="card sent-card">
-        <div className="sent-head">
+    <section className="sx-main">
+      <div className="card sx-card">
+        <div className="sx-head">
           <span className="sg-icon">{group.icon}</span>
           <b>{group.title}</b>
           <span className="pill">{level}</span>
           <span className="grow" />
           <span className="muted small">{n} / {total}</span>
         </div>
-        {group.tip && <p className="muted small sent-tip">💡 {group.tip}</p>}
+        {group.tip && <p className="muted small sx-tip">💡 {group.tip}</p>}
 
-        <div className="seg mini sent-modes">
+        <div className="seg mini sx-modes">
           {MODES.map((m) => <button key={m.id} className={m.id === mode ? 'on' : ''} onClick={() => setMode(m.id)}>{m.label}</button>)}
         </div>
         <p className="muted small">{MODES.find((m) => m.id === mode).hint}</p>
 
-        <div className="sent-text">
-          <p className="sent-ko">{s.ko}</p>
+        <div className="sx-text">
+          <p className="sx-ko">{s.ko}</p>
           {showEn ? (
             result ? (
-              <p className="sent-en marked">
+              <p className="sx-en marked">
                 {result.words.map((w, i) => (
                   <span key={i}><span className={`w ${w.state}`} title={w.state === 'unclear' ? `"${w.heard.join(' ')}"(으)로 들렸어요` : w.state === 'missing' ? '빠뜨린 단어' : ''}>{w.text}</span>{' '}</span>
                 ))}
               </p>
-            ) : <p className="sent-en">{s.en}</p>
+            ) : <p className="sx-en">{s.en}</p>
           ) : (
-            <button className="btn ghost sm sent-reveal" onClick={() => setReveal(true)}>🙈 영어 문장 보기</button>
+            <button className="btn ghost sm sx-reveal" onClick={() => setReveal(true)}>🙈 영어 문장 보기</button>
           )}
         </div>
 
-        <div className="sent-actions">
+        <div className="sx-actions">
           {!typing && voiceOK && (
             <button className={`mic big ${cap.listening ? 'on' : ''}`} disabled={cap.busy} onClick={mic}>
               <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v7a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V22h2v-3.1A7 7 0 0 0 19 12z" /></svg>
@@ -273,9 +273,9 @@ function SentencePractice({ linkId, isTeacher, group, s, n, total, level, mode, 
         )}
         {(msg || cap.error) && <p className="error small">{msg || cap.error}</p>}
 
-        <div className="sent-nav">
+        <div className="sx-nav">
           <button className="btn ghost sm" onClick={onPrev}>← 이전</button>
-          <div className="sent-dots">
+          <div className="sx-dots">
             {list.map((x, i) => (
               <button key={x.id} className={`dot ${i === n - 1 ? 'on' : ''} ${scoreClass(progress[x.id]?.best)}`} onClick={() => onPick(i)} title={progress[x.id] ? `최고 ${progress[x.id].best}점 · ${progress[x.id].tries}회` : '아직 연습 안 함'}>{i + 1}</button>
             ))}
@@ -286,7 +286,7 @@ function SentencePractice({ linkId, isTeacher, group, s, n, total, level, mode, 
       </div>
 
       {result && (
-        <div className="card sent-result">
+        <div className="card sx-result">
           <div className="sr-top">
             <div className={`pres-score ${scoreClass(sentScore)}`}>{sentScore ?? '-'}<small>{sentScore != null ? '점' : ''}</small></div>
             <div className="grow">
